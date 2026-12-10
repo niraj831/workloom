@@ -1,2 +1,38 @@
 # workloom
-The workloom is basically all about the real-time collaborative task board with offline sync, roles and live presence (React, TypeScript, Node, WebSocket, SQLite).
+
+Workloom is a real-time collaborative task board built with TypeScript, Node/Express, SQLite, WebSockets, and a dependency-light browser UI.
+
+## Features
+
+- Email/password signup and login with hashed passwords and hashed, revocable server sessions.
+- Workspaces, memberships, owner/admin/member/viewer roles, targeted invites, and immediate HTTP/WebSocket access revocation.
+- Boards, lists, cards, labels, assignees, checklists, comments, archive/restore, and card move operations.
+- Board-wide WebSocket events, live presence, editing indicators, reconnect resync, and sequence-gap detection.
+- Fractional card/list ordering; server-resolved insertion positions prevent local ordering collisions.
+- Per-field card revisions prevent same-field lost updates while allowing independent title, description, and due-date changes.
+- Browser offline mutation queue in localStorage, reconnect replay, and conflict visibility.
+
+## Run locally
+
+Requirements: Node.js 22+ and npm.
+
+```sh
+cd server
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3001`. Set `PORT` or `DB_FILE` to override the default port and SQLite file.
+
+The browser app is in `public/` and is served by the Express server.
+
+## Test
+
+```sh
+cd server
+npm test
+npm run test:load
+npm run build
+```
+
+The load test uses 50 authenticated users, 50 simultaneous WebSocket subscriptions, and concurrent card mutations on one board. Vitest output reports the measured 50-user wall-clock and event/publish results where the environment runs successfully.
