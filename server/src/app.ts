@@ -9,6 +9,8 @@ import { boardRoutes } from './routes/boards';
 import { cardRoutes } from './routes/cards';
 import { Hub } from './realtime';
 import { workspaceRoutes } from './routes/workspaces';
+import path from 'node:path';
+import fs from 'node:fs';
 
 // A function that BUILDS the app, so tests can give it a throwaway in-memory database.
 export function createApp(db: DB, hub: Hub = new Hub(db)) {
@@ -16,6 +18,14 @@ export function createApp(db: DB, hub: Hub = new Hub(db)) {
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
   app.use(loadUser(db));
+
+  const publicDir = [
+    path.resolve(__dirname, '../../public'),
+    path.resolve(__dirname, '../../../public'),
+  ].find((candidate) => fs.existsSync(candidate));
+  if (publicDir) {
+    app.use(express.static(publicDir));
+  }
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
