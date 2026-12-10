@@ -91,6 +91,7 @@ export function featureRoutes(db: DB, hub: Hub): Router {
   router.post('/notifications/:notificationId/read', (req, res) => {
     db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?')
       .run(req.params.notificationId, req.user!.id);
+    hub.notificationRead(req.user!.id, String(req.params.notificationId));
     res.json({ ok: true });
   });
 

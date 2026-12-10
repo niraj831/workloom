@@ -31,6 +31,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
     db.prepare(
       'INSERT INTO boards (id, workspace_id, name, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
     ).run(boardId, req.params.workspaceId, name, req.user!.id, Date.now());
+    hub.workspaceChanged(String(req.params.workspaceId));
     res.status(201).json({ id: boardId, name });
   });
 

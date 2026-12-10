@@ -92,6 +92,7 @@ export function workspaceRoutes(db: DB, hub: Hub): Router {
         userId,
       );
       hub.roleChanged(String(workspaceId), String(userId), newRole);
+      hub.workspaceChanged(String(workspaceId));
       res.json({ userId, role: newRole });
     },
   );
@@ -126,6 +127,7 @@ export function workspaceRoutes(db: DB, hub: Hub): Router {
       );
       // Cut their live connections off immediately, without waiting for a refresh.
       hub.revokeUser(String(workspaceId), String(userId));
+      hub.workspaceChanged(String(workspaceId));
       res.json({ ok: true });
     },
   );
@@ -216,6 +218,7 @@ export function workspaceRoutes(db: DB, hub: Hub): Router {
       ).run(invite.workspace_id, user.id, invite.role, Date.now());
       db.prepare('UPDATE invites SET used_at = ? WHERE id = ?').run(Date.now(), invite.id);
     })();
+    hub.workspaceChanged(invite.workspace_id);
     res.json({ workspaceId: invite.workspace_id, role: invite.role });
   });
 

@@ -132,6 +132,48 @@ describe('live updates', () => {
   });
 });
 
+describe('live notifications', () => {
+  it('delivers assignment notifications to connected users without a board subscription', async () => {
+    const s = await setupBoard(env);
+    const list = await s.mkList('Todo');
+    const card = await s.mkCard(list, 'Task');
+    const member = await server.connect(s.member);
+
+    await s.owner.agent.post(`/api/cards/${card}/assignees`).send({ userId: s.member.id }).expect(201);
+
+    const message = await member.waitFor((item) => item.t === 'notification');
+    expect(message.notification).toMatchObject({
+      boardId: s.boardId,
+      cardId: card,
+      message: 'You were assigned to "Task"',
+      isRead: 0,
+    });
+
+    await s.member.agent.post(`/api/notifications/${message.notification.id}/read`).expect(200);
+    await member.waitFor((item) =>
+      item.t === 'notificationRead' && item.notificationId === message.notification.id,
+    );
+  });
+});
+
+describe('live workspace updates', () => {
+  it('updates connected workspace members when an invite is accepted', async () => {
+    const s = await setupBoard(env);
+    const owner = await server.connect(s.owner);
+    const invite = await s.owner.agent
+      .post(`/api/workspaces/${s.workspaceId}/invites`)
+      .send({ role: 'member' })
+      .expect(201);
+
+    await s.outsider.agent.post(`/api/invites/${invite.body.token}/accept`).expect(200);
+
+    const message = await owner.waitFor((item) =>
+      item.t === 'workspaceChanged' && item.workspaceId === s.workspaceId,
+    );
+    expect(message.workspaceId).toBe(s.workspaceId);
+  });
+});
+
 describe('presence', () => {
   it('shows who is viewing and updates when people join and leave', async () => {
     const s = await setupBoard(env);

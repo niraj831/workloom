@@ -134,6 +134,31 @@ export class Hub {
     return row.seq;
   }
 
+  notifyUser(
+    userId: string,
+    notification: { id: string; boardId: string; cardId: string; message: string; createdAt: number },
+  ): void {
+    for (const conn of this.userConns.get(userId) ?? []) {
+      this.sendTo(conn, { t: 'notification', notification: { ...notification, isRead: 0 } });
+    }
+  }
+
+  notificationRead(userId: string, notificationId: string): void {
+    for (const conn of this.userConns.get(userId) ?? []) {
+      this.sendTo(conn, { t: 'notificationRead', notificationId });
+    }
+  }
+
+  workspaceChanged(workspaceId: string): void {
+    const members = this.db.prepare('SELECT user_id FROM memberships WHERE workspace_id = ?')
+      .all(workspaceId) as { user_id: string }[];
+    for (const member of members) {
+      for (const conn of this.userConns.get(member.user_id) ?? []) {
+        this.sendTo(conn, { t: 'workspaceChanged', workspaceId });
+      }
+    }
+  }
+
   cardChanged(cardId: string, actor: Actor, detailChanged = false): void {
     const found = loadCard(this.db, cardId);
     if (!found) return;
@@ -191,6 +216,7 @@ export class Hub {
           revoked = true;
         }
       }
+      this.sendTo(c, { t: 'workspaceRevoked', workspaceId });
       if (revoked && c.subs.size === 0) c.ws.close(4403, 'access revoked');
     }
   }

@@ -8,7 +8,9 @@ Workloom is a real-time collaborative task board built with React, TypeScript, E
 - Workspaces, role-based access, invitations, and instant access revocation
 - Boards, lists, cards, labels, assignees, checklists, comments, and archive/restore
 - Fractional card ordering and field-level conflict handling
-- WebSocket presence, editing indicators, live board updates, and sequence numbers
+- Reconnecting WebSockets with live board, activity, notification, and workspace updates
+- WebSocket presence and editing indicators, including live member and board-list changes
+- Role-aware read-only controls and in-app forms for creating and editing workspace content
 - Workspace member and role management, invite links, and visible board presence
 - IndexedDB mutation queue for create, edit, and move operations while offline
 - Responsive React interface and production service-worker asset cache

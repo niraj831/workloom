@@ -99,6 +99,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       return pos;
     })();
     hub.cardChanged(cardId, actorOf(req));
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'create-card', `Created "${body.title}"`);
     res.status(201).json({ id: cardId, title: body.title, position });
   });
 
@@ -281,11 +282,18 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const card = db.prepare('SELECT title, board_id FROM cards WHERE id = ?').get(req.params.cardId) as
       { title: string; board_id: string };
     if (userId !== req.user!.id) {
+      const notification = {
+        id: crypto.randomUUID(),
+        boardId: card.board_id,
+        cardId: String(req.params.cardId),
+        message: `You were assigned to "${card.title}"`,
+        createdAt: Date.now(),
+      };
       db.prepare(
         `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(crypto.randomUUID(), userId, card.board_id, req.params.cardId,
-        `You were assigned to "${card.title}"`, Date.now());
+      ).run(notification.id, userId, card.board_id, notification.cardId, notification.message, notification.createdAt);
+      hub.notifyUser(userId, notification);
     }
     recordActivity(db, card.board_id, req.user!.id, 'assign', `Assigned someone to "${card.title}"`);
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
@@ -403,11 +411,18 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       .all(req.params.cardId) as { user_id: string }[];
     for (const assignee of assignees) {
       if (assignee.user_id === req.user!.id) continue;
+      const notification = {
+        id: crypto.randomUUID(),
+        boardId: card.board_id,
+        cardId: String(req.params.cardId),
+        message: `New comment on "${card.title}"`,
+        createdAt: Date.now(),
+      };
       db.prepare(
         `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
-      ).run(crypto.randomUUID(), assignee.user_id, card.board_id, req.params.cardId,
-        `New comment on "${card.title}"`, Date.now());
+      ).run(notification.id, assignee.user_id, card.board_id, notification.cardId, notification.message, notification.createdAt);
+      hub.notifyUser(assignee.user_id, notification);
     }
     recordActivity(db, card.board_id, req.user!.id, 'comment', `Commented on "${card.title}"`);
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);

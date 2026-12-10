@@ -18,6 +18,7 @@ describe('activity, undo, search and notifications', () => {
     await s.owner.agent.patch(`/api/cards/${card}`).send({ baseRev, title: 'After' });
     const activity = await s.owner.agent.get(`/api/boards/${s.boardId}/activity`);
     expect(activity.status).toBe(200);
+    expect(activity.body.some((row: { action: string }) => row.action === 'create-card')).toBe(true);
     const rename = activity.body.find((row: { action: string }) => row.action === 'rename-card');
     expect(rename).toBeTruthy();
 
