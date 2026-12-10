@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { COOKIE_NAME, createSession, hashToken, requireAuth } from '../auth';
 import type { DB } from '../db';
+import type { Hub } from '../realtime';
 
 const BCRYPT_COST = process.env.NODE_ENV === 'test' ? 4 : 12;
 
@@ -18,7 +19,7 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-export function authRoutes(db: DB): Router {
+export function authRoutes(db: DB, hub: Hub): Router {
   const router = Router();
 
   const setCookie = (res: import('express').Response, token: string, expiresAt: number) =>
@@ -64,7 +65,10 @@ export function authRoutes(db: DB): Router {
 
   router.post('/logout', (req, res) => {
     const token = req.cookies?.[COOKIE_NAME];
-    if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+    if (token) {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
+      hub.closeSession(token); // end live connections opened with this session
+    }
     res.clearCookie(COOKIE_NAME);
     res.json({ ok: true });
   });

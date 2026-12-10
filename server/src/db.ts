@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS boards (
   name         TEXT NOT NULL,
   archived_at  INTEGER,
   created_by   TEXT NOT NULL REFERENCES users(id),
-  created_at   INTEGER NOT NULL
+  created_at   INTEGER NOT NULL,
+  seq          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS lists (
@@ -72,7 +73,11 @@ CREATE TABLE IF NOT EXISTS cards (
   archived_at INTEGER,
   created_by  TEXT NOT NULL REFERENCES users(id),
   created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL
+  updated_at  INTEGER NOT NULL,
+  rev             INTEGER NOT NULL DEFAULT 1,
+  title_rev       INTEGER NOT NULL DEFAULT 1,
+  description_rev INTEGER NOT NULL DEFAULT 1,
+  due_rev         INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_cards_list ON cards (list_id, position);
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards (board_id);
@@ -113,10 +118,23 @@ CREATE TABLE IF NOT EXISTS comments (
 );
 `;
 
+// Adds a column to a table that already exists in an older database file.
+function addColumnIfMissing(db: DB, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function openDb(file: string): DB {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  // Small migrations, so a database file made by an earlier stage keeps working.
+  addColumnIfMissing(db, 'boards', 'seq', 'INTEGER NOT NULL DEFAULT 0');
+  for (const col of ['rev', 'title_rev', 'description_rev', 'due_rev']) {
+    addColumnIfMissing(db, 'cards', col, 'INTEGER NOT NULL DEFAULT 1');
+  }
   return db;
 }

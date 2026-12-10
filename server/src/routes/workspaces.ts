@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { hashToken, requireAuth } from '../auth';
 import type { DB } from '../db';
 import { getRole, requireRole } from '../permissions';
+import type { Hub } from '../realtime';
 import { isRole, rank, type Role } from '../roles';
 
 
@@ -15,7 +16,7 @@ const inviteSchema = z.object({
   expiresInHours: z.number().int().min(1).max(24 * 30).default(48),
 });
 
-export function workspaceRoutes(db: DB): Router {
+export function workspaceRoutes(db: DB, hub: Hub): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -90,6 +91,7 @@ export function workspaceRoutes(db: DB): Router {
         workspaceId,
         userId,
       );
+      hub.roleChanged(String(workspaceId), String(userId), newRole);
       res.json({ userId, role: newRole });
     },
   );
@@ -122,7 +124,8 @@ export function workspaceRoutes(db: DB): Router {
         workspaceId,
         userId,
       );
-      // Stage 3 will also close this user's live WebSocket connections right here.
+      // Cut their live connections off immediately, without waiting for a refresh.
+      hub.revokeUser(String(workspaceId), String(userId));
       res.json({ ok: true });
     },
   );

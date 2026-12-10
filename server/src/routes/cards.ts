@@ -14,6 +14,7 @@ import {
   viaLabel,
   viaList,
 } from '../permissions';
+import { actorOf, type Hub } from '../realtime';
 import { atLeast } from '../roles';
 
 const id = () => crypto.randomUUID();
@@ -24,13 +25,18 @@ const newCardSchema = z.object({
 });
 const editCardSchema = z
   .object({
+    // The card revision the editor was looking at when they made this change.
+    baseRev: z.number().int().min(1),
     title: z.string().trim().min(1).max(200),
     // Raw text (Markdown-style). The front end must sanitise it when displaying.
     description: z.string().max(20000),
     dueAt: z.number().int().nullable(),
   })
   .partial()
-  .refine((v) => Object.keys(v).length > 0, 'Nothing to change');
+  .refine(
+    (v) => v.title !== undefined || v.description !== undefined || v.dueAt !== undefined,
+    'Nothing to change',
+  );
 const moveCardSchema = z.object({
   listId: z.string(),
   afterId: z.string().nullable().default(null),
@@ -49,7 +55,7 @@ const checklistEditSchema = z
 const commentSchema = z.object({ body: z.string().trim().min(1).max(5000) });
 
 // Cards and everything that hangs off a card.
-export function cardRoutes(db: DB): Router {
+export function cardRoutes(db: DB, hub: Hub): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -58,6 +64,9 @@ export function cardRoutes(db: DB): Router {
 
   const boardOfCard = (cardId: string) =>
     (db.prepare('SELECT board_id FROM cards WHERE id = ?').get(cardId) as { board_id: string }).board_id;
+
+  const cardOfItem = (itemId: string) =>
+    (db.prepare('SELECT card_id FROM checklist_items WHERE id = ?').get(itemId) as { card_id: string }).card_id;
 
   // ---- Cards ---------------------------------------------------------------
 
@@ -88,6 +97,7 @@ export function cardRoutes(db: DB): Router {
       ).run(cardId, listId, list.board_id, body.title, pos, req.user!.id, now, now);
       return pos;
     })();
+    hub.cardChanged(cardId, actorOf(req));
     res.status(201).json({ id: cardId, title: body.title, position });
   });
 
@@ -143,14 +153,45 @@ export function cardRoutes(db: DB): Router {
   router.patch('/cards/:cardId', viaCard(db, 'member'), (req, res) => {
     const edit = editCardSchema.parse(req.body);
     const cardId = String(req.params.cardId);
-    db.transaction(() => {
-      if (edit.title !== undefined) db.prepare('UPDATE cards SET title = ? WHERE id = ?').run(edit.title, cardId);
-      if (edit.description !== undefined)
-        db.prepare('UPDATE cards SET description = ? WHERE id = ?').run(edit.description, cardId);
-      if (edit.dueAt !== undefined) db.prepare('UPDATE cards SET due_at = ? WHERE id = ?').run(edit.dueAt, cardId);
-      touch(cardId);
+
+    // Conflict rule (the heart of "no silent lost updates"):
+    // each field remembers the revision at which it last changed. An edit is applied
+    // only if its field has NOT changed since the revision the editor was looking at.
+    // Different fields never conflict, so two people editing different parts of a card
+    // both win. If the SAME field changed, the edit is refused and the current value is
+    // returned, so the client can tell the user and keep their text instead of losing it.
+    const result = db.transaction(() => {
+      const card = db
+        .prepare(
+          `SELECT title, description, due_at, rev, title_rev, description_rev, due_rev FROM cards WHERE id = ?`,
+        )
+        .get(cardId) as any;
+      const base = edit.baseRev ?? card.rev; // no baseRev given: treat as "I saw the latest"
+      const newRev = card.rev + 1;
+      const applied: string[] = [];
+      const conflicts: { field: string; current: unknown }[] = [];
+
+      const tryField = (field: string, value: unknown, column: string, revColumn: string, current: unknown) => {
+        if (value === undefined) return;
+        if (card[revColumn] > base) {
+          conflicts.push({ field, current });
+          return;
+        }
+        db.prepare(`UPDATE cards SET ${column} = ?, ${revColumn} = ? WHERE id = ?`).run(value as any, newRev, cardId);
+        applied.push(field);
+      };
+      tryField('title', edit.title, 'title', 'title_rev', card.title);
+      tryField('description', edit.description, 'description', 'description_rev', card.description);
+      tryField('dueAt', edit.dueAt, 'due_at', 'due_rev', card.due_at);
+
+      if (applied.length > 0) {
+        db.prepare('UPDATE cards SET rev = ?, updated_at = ? WHERE id = ?').run(newRev, Date.now(), cardId);
+      }
+      return { rev: applied.length > 0 ? newRev : card.rev, applied, conflicts };
     })();
-    res.json({ ok: true });
+
+    if (result.applied.length > 0) hub.cardChanged(cardId, actorOf(req), result.applied.includes('description'));
+    res.json({ ok: true, ...result });
   });
 
   // Move a card: "into list X, right after card Y" (afterId null = top of the list).
@@ -175,6 +216,7 @@ export function cardRoutes(db: DB): Router {
       );
       return { listId: body.listId, position: pos };
     })();
+    hub.cardChanged(cardId, actorOf(req));
     res.json({ id: cardId, ...result });
   });
 
@@ -184,6 +226,7 @@ export function cardRoutes(db: DB): Router {
       Date.now(),
       req.params.cardId,
     );
+    hub.cardChanged(String(req.params.cardId), actorOf(req)); // shows up as "removed" for watchers
     res.json({ ok: true });
   });
 
@@ -192,11 +235,14 @@ export function cardRoutes(db: DB): Router {
       Date.now(),
       req.params.cardId,
     );
+    hub.cardChanged(String(req.params.cardId), actorOf(req));
     res.json({ ok: true });
   });
 
   router.delete('/cards/:cardId', viaCard(db, 'member'), (req, res) => {
+    const boardId = boardOfCard(String(req.params.cardId));
     db.prepare('DELETE FROM cards WHERE id = ?').run(req.params.cardId);
+    hub.removed(boardId, 'card', String(req.params.cardId), actorOf(req));
     res.json({ ok: true });
   });
 
@@ -213,6 +259,7 @@ export function cardRoutes(db: DB): Router {
       userId,
     );
     touch(String(req.params.cardId));
+    hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ ok: true });
   });
 
@@ -222,6 +269,7 @@ export function cardRoutes(db: DB): Router {
       req.params.userId,
     );
     touch(String(req.params.cardId));
+    hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.json({ ok: true });
   });
 
@@ -236,11 +284,16 @@ export function cardRoutes(db: DB): Router {
       body.name,
       body.color,
     );
+    hub.labelChanged(labelId, actorOf(req));
     res.status(201).json({ id: labelId, ...body });
   });
 
   router.delete('/labels/:labelId', viaLabel(db, 'member'), (req, res) => {
+    const label = db.prepare('SELECT board_id FROM labels WHERE id = ?').get(req.params.labelId) as {
+      board_id: string;
+    };
     db.prepare('DELETE FROM labels WHERE id = ?').run(req.params.labelId);
+    hub.removed(label.board_id, 'label', String(req.params.labelId), actorOf(req));
     res.json({ ok: true });
   });
 
@@ -252,6 +305,7 @@ export function cardRoutes(db: DB): Router {
     if (!label) throw new HttpError(404, 'Label not found on this board');
     db.prepare('INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)').run(cardId, labelId);
     touch(cardId);
+    hub.cardChanged(cardId, actorOf(req), true);
     res.status(201).json({ ok: true });
   });
 
@@ -261,6 +315,7 @@ export function cardRoutes(db: DB): Router {
       req.params.labelId,
     );
     touch(String(req.params.cardId));
+    hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.json({ ok: true });
   });
 
@@ -280,6 +335,7 @@ export function cardRoutes(db: DB): Router {
       last.p + 1,
     );
     touch(cardId);
+    hub.cardChanged(cardId, actorOf(req), true);
     res.status(201).json({ id: itemId, text, done: false });
   });
 
@@ -289,11 +345,14 @@ export function cardRoutes(db: DB): Router {
     if (edit.text !== undefined) db.prepare('UPDATE checklist_items SET text = ? WHERE id = ?').run(edit.text, itemId);
     if (edit.done !== undefined)
       db.prepare('UPDATE checklist_items SET done = ? WHERE id = ?').run(edit.done ? 1 : 0, itemId);
+    hub.cardChanged(cardOfItem(itemId), actorOf(req), true);
     res.json({ ok: true });
   });
 
   router.delete('/checklist/:itemId', viaChecklistItem(db, 'member'), (req, res) => {
+    const cardId = cardOfItem(String(req.params.itemId));
     db.prepare('DELETE FROM checklist_items WHERE id = ?').run(req.params.itemId);
+    hub.cardChanged(cardId, actorOf(req), true);
     res.json({ ok: true });
   });
 
@@ -309,6 +368,7 @@ export function cardRoutes(db: DB): Router {
       body,
       Date.now(),
     );
+    hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ id: commentId, body });
   });
 
@@ -320,7 +380,11 @@ export function cardRoutes(db: DB): Router {
     if (comment.user_id !== req.user!.id && !atLeast(req.role!, 'admin')) {
       throw new HttpError(403, 'You can only delete your own comments');
     }
+    const cardId = (db.prepare('SELECT card_id FROM comments WHERE id = ?').get(req.params.commentId) as {
+      card_id: string;
+    }).card_id;
     db.prepare('DELETE FROM comments WHERE id = ?').run(req.params.commentId);
+    hub.cardChanged(cardId, actorOf(req), true);
     res.json({ ok: true });
   });
 

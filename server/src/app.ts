@@ -7,10 +7,11 @@ import { HttpError } from './errors';
 import { authRoutes } from './routes/auth';
 import { boardRoutes } from './routes/boards';
 import { cardRoutes } from './routes/cards';
+import { Hub } from './realtime';
 import { workspaceRoutes } from './routes/workspaces';
 
 // A function that BUILDS the app, so tests can give it a throwaway in-memory database.
-export function createApp(db: DB) {
+export function createApp(db: DB, hub: Hub = new Hub(db)) {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
@@ -19,10 +20,10 @@ export function createApp(db: DB) {
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
-  app.use('/api/auth', authRoutes(db));
-  app.use('/api', workspaceRoutes(db));
-  app.use('/api', boardRoutes(db));
-  app.use('/api', cardRoutes(db));
+  app.use('/api/auth', authRoutes(db, hub));
+  app.use('/api', workspaceRoutes(db, hub));
+  app.use('/api', boardRoutes(db, hub));
+  app.use('/api', cardRoutes(db, hub));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
