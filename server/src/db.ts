@@ -42,6 +42,75 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at   INTEGER NOT NULL,
   used_at      INTEGER
 );
+CREATE TABLE IF NOT EXISTS boards (
+  id           TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  archived_at  INTEGER,
+  created_by   TEXT NOT NULL REFERENCES users(id),
+  created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lists (
+  id          TEXT PRIMARY KEY,
+  board_id    TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  position    TEXT NOT NULL,
+  archived_at INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lists_board ON lists (board_id, position);
+
+CREATE TABLE IF NOT EXISTS cards (
+  id          TEXT PRIMARY KEY,
+  list_id     TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+  board_id    TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  position    TEXT NOT NULL,
+  due_at      INTEGER,
+  archived_at INTEGER,
+  created_by  TEXT NOT NULL REFERENCES users(id),
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cards_list ON cards (list_id, position);
+CREATE INDEX IF NOT EXISTS idx_cards_board ON cards (board_id);
+
+CREATE TABLE IF NOT EXISTS card_assignees (
+  card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS labels (
+  id       TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  name     TEXT NOT NULL,
+  color    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS card_labels (
+  card_id  TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+  PRIMARY KEY (card_id, label_id)
+);
+
+CREATE TABLE IF NOT EXISTS checklist_items (
+  id       TEXT PRIMARY KEY,
+  card_id  TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  text     TEXT NOT NULL,
+  done     INTEGER NOT NULL DEFAULT 0,
+  position INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id         TEXT PRIMARY KEY,
+  card_id    TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(file: string): DB {

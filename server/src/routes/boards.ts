@@ -1,0 +1,233 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { requireAuth } from '../auth';
+import type { DB } from '../db';
+import { HttpError } from '../errors';
+import { insertPosition } from '../ordering';
+import { requireRole, viaBoard, viaList } from '../permissions';
+
+const nameSchema = z.object({ name: z.string().trim().min(1).max(100) });
+const afterSchema = z.object({ afterId: z.string().nullable().default(null) });
+const newListSchema = nameSchema.extend({ afterId: z.string().nullable().optional() });
+
+const id = () => crypto.randomUUID();
+
+// Boards and lists. Cards live in cards.ts.
+export function boardRoutes(db: DB): Router {
+  const router = Router();
+  router.use(requireAuth);
+
+  // ---- Boards --------------------------------------------------------------
+
+  router.post('/workspaces/:workspaceId/boards', requireRole(db, 'member'), (req, res) => {
+    const { name } = nameSchema.parse(req.body);
+    const boardId = id();
+    db.prepare(
+      'INSERT INTO boards (id, workspace_id, name, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(boardId, req.params.workspaceId, name, req.user!.id, Date.now());
+    res.status(201).json({ id: boardId, name });
+  });
+
+  router.get('/workspaces/:workspaceId/boards', requireRole(db, 'viewer'), (req, res) => {
+    const archived = req.query.archived === '1';
+    const rows = db
+      .prepare(
+        `SELECT id, name, archived_at IS NOT NULL AS archived FROM boards
+         WHERE workspace_id = ? AND (archived_at IS NOT NULL) = ? ORDER BY created_at`,
+      )
+      .all(req.params.workspaceId, archived ? 1 : 0);
+    res.json(rows.map((r: any) => ({ ...r, archived: !!r.archived })));
+  });
+
+  // The whole board in one response: lists, cards (summaries) and labels.
+  router.get('/boards/:boardId', viaBoard(db, 'viewer'), (req, res) => {
+    const boardId = String(req.params.boardId);
+    const board = db
+      .prepare('SELECT id, workspace_id, name, archived_at FROM boards WHERE id = ?')
+      .get(boardId) as { id: string; workspace_id: string; name: string; archived_at: number | null };
+
+    const lists = db
+      .prepare(
+        `SELECT id, name, position FROM lists
+         WHERE board_id = ? AND archived_at IS NULL ORDER BY position, id`,
+      )
+      .all(boardId) as { id: string; name: string; position: string }[];
+
+    const cards = db
+      .prepare(
+        `SELECT c.id, c.list_id, c.title, c.position, c.due_at FROM cards c
+         JOIN lists l ON l.id = c.list_id
+         WHERE c.board_id = ? AND c.archived_at IS NULL AND l.archived_at IS NULL
+         ORDER BY c.position, c.id`,
+      )
+      .all(boardId) as { id: string; list_id: string; title: string; position: string; due_at: number | null }[];
+
+    const group = (sql: string, key: string, value: string) => {
+      const map = new Map<string, any[]>();
+      for (const row of db.prepare(sql).all(boardId) as any[]) {
+        if (!map.has(row[key])) map.set(row[key], []);
+        map.get(row[key])!.push(row[value]);
+      }
+      return map;
+    };
+    const assignees = group(
+      `SELECT a.card_id, a.user_id FROM card_assignees a JOIN cards c ON c.id = a.card_id WHERE c.board_id = ?`,
+      'card_id',
+      'user_id',
+    );
+    const labelIds = group(
+      `SELECT x.card_id, x.label_id FROM card_labels x JOIN cards c ON c.id = x.card_id WHERE c.board_id = ?`,
+      'card_id',
+      'label_id',
+    );
+    const checklist = new Map<string, { done: number; total: number }>();
+    for (const r of db
+      .prepare(
+        `SELECT i.card_id, COUNT(*) AS total, SUM(i.done) AS done FROM checklist_items i
+         JOIN cards c ON c.id = i.card_id WHERE c.board_id = ? GROUP BY i.card_id`,
+      )
+      .all(boardId) as any[]) {
+      checklist.set(r.card_id, { done: r.done, total: r.total });
+    }
+    const commentCounts = new Map<string, number>();
+    for (const r of db
+      .prepare(
+        `SELECT m.card_id, COUNT(*) AS n FROM comments m
+         JOIN cards c ON c.id = m.card_id WHERE c.board_id = ? GROUP BY m.card_id`,
+      )
+      .all(boardId) as any[]) {
+      commentCounts.set(r.card_id, r.n);
+    }
+
+    const labels = db
+      .prepare('SELECT id, name, color FROM labels WHERE board_id = ? ORDER BY name')
+      .all(boardId);
+
+    res.json({
+      board: {
+        id: board.id,
+        workspaceId: board.workspace_id,
+        name: board.name,
+        archived: board.archived_at !== null,
+      },
+      lists: lists.map((l) => ({
+        ...l,
+        cards: cards
+          .filter((c) => c.list_id === l.id)
+          .map((c) => ({
+            id: c.id,
+            title: c.title,
+            position: c.position,
+            dueAt: c.due_at,
+            assigneeIds: assignees.get(c.id) ?? [],
+            labelIds: labelIds.get(c.id) ?? [],
+            checklist: checklist.get(c.id) ?? { done: 0, total: 0 },
+            commentCount: commentCounts.get(c.id) ?? 0,
+          })),
+      })),
+      labels,
+    });
+  });
+
+  // Everything archived on a board, so the UI can offer "restore".
+  router.get('/boards/:boardId/archive', viaBoard(db, 'viewer'), (req, res) => {
+    const boardId = req.params.boardId;
+    const lists = db
+      .prepare('SELECT id, name FROM lists WHERE board_id = ? AND archived_at IS NOT NULL')
+      .all(boardId);
+    const cards = db
+      .prepare('SELECT id, title, list_id AS listId FROM cards WHERE board_id = ? AND archived_at IS NOT NULL')
+      .all(boardId);
+    res.json({ lists, cards });
+  });
+
+  router.patch('/boards/:boardId', viaBoard(db, 'member'), (req, res) => {
+    const { name } = nameSchema.parse(req.body);
+    db.prepare('UPDATE boards SET name = ? WHERE id = ?').run(name, req.params.boardId);
+    res.json({ id: req.params.boardId, name });
+  });
+
+  router.post('/boards/:boardId/archive', viaBoard(db, 'member'), (req, res) => {
+    db.prepare('UPDATE boards SET archived_at = ? WHERE id = ?').run(Date.now(), req.params.boardId);
+    res.json({ ok: true });
+  });
+
+  router.post('/boards/:boardId/restore', viaBoard(db, 'member'), (req, res) => {
+    db.prepare('UPDATE boards SET archived_at = NULL WHERE id = ?').run(req.params.boardId);
+    res.json({ ok: true });
+  });
+
+  // Deleting a whole board is permanent, so it needs an admin.
+  router.delete('/boards/:boardId', viaBoard(db, 'admin'), (req, res) => {
+    db.prepare('DELETE FROM boards WHERE id = ?').run(req.params.boardId);
+    res.json({ ok: true });
+  });
+
+  // ---- Lists ---------------------------------------------------------------
+
+  router.post('/boards/:boardId/lists', viaBoard(db, 'member'), (req, res) => {
+    const body = newListSchema.parse(req.body);
+    const boardId = String(req.params.boardId);
+    const listId = id();
+    const position = db.transaction(() => {
+      // No afterId given: add to the end. We put it after the current last list.
+      let afterId = body.afterId;
+      if (afterId === undefined) {
+        const last = db
+          .prepare(
+            `SELECT id FROM lists WHERE board_id = ? AND archived_at IS NULL ORDER BY position DESC, id DESC LIMIT 1`,
+          )
+          .get(boardId) as { id: string } | undefined;
+        afterId = last?.id ?? null;
+      }
+      const pos = insertPosition(db, { table: 'lists', column: 'board_id' }, boardId, afterId);
+      db.prepare('INSERT INTO lists (id, board_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)').run(
+        listId,
+        boardId,
+        body.name,
+        pos,
+        Date.now(),
+      );
+      return pos;
+    })();
+    res.status(201).json({ id: listId, name: body.name, position });
+  });
+
+  router.patch('/lists/:listId', viaList(db, 'member'), (req, res) => {
+    const { name } = nameSchema.parse(req.body);
+    db.prepare('UPDATE lists SET name = ? WHERE id = ?').run(name, req.params.listId);
+    res.json({ id: req.params.listId, name });
+  });
+
+  // Reorder lists: "put this list right after that one" (null = first).
+  router.patch('/lists/:listId/move', viaList(db, 'member'), (req, res) => {
+    const { afterId } = afterSchema.parse(req.body);
+    const listId = String(req.params.listId);
+    const position = db.transaction(() => {
+      const list = db.prepare('SELECT board_id FROM lists WHERE id = ?').get(listId) as { board_id: string };
+      if (afterId === listId) throw new HttpError(400, 'A list cannot be placed after itself');
+      const pos = insertPosition(db, { table: 'lists', column: 'board_id' }, list.board_id, afterId, listId);
+      db.prepare('UPDATE lists SET position = ? WHERE id = ?').run(pos, listId);
+      return pos;
+    })();
+    res.json({ id: listId, position });
+  });
+
+  router.post('/lists/:listId/archive', viaList(db, 'member'), (req, res) => {
+    db.prepare('UPDATE lists SET archived_at = ? WHERE id = ?').run(Date.now(), req.params.listId);
+    res.json({ ok: true });
+  });
+
+  router.post('/lists/:listId/restore', viaList(db, 'member'), (req, res) => {
+    db.prepare('UPDATE lists SET archived_at = NULL WHERE id = ?').run(req.params.listId);
+    res.json({ ok: true });
+  });
+
+  router.delete('/lists/:listId', viaList(db, 'member'), (req, res) => {
+    db.prepare('DELETE FROM lists WHERE id = ?').run(req.params.listId);
+    res.json({ ok: true });
+  });
+
+  return router;
+}

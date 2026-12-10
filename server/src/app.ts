@@ -3,7 +3,10 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { ZodError } from 'zod';
 import { loadUser } from './auth';
 import type { DB } from './db';
+import { HttpError } from './errors';
 import { authRoutes } from './routes/auth';
+import { boardRoutes } from './routes/boards';
+import { cardRoutes } from './routes/cards';
 import { workspaceRoutes } from './routes/workspaces';
 
 // A function that BUILDS the app, so tests can give it a throwaway in-memory database.
@@ -18,6 +21,8 @@ export function createApp(db: DB) {
   });
   app.use('/api/auth', authRoutes(db));
   app.use('/api', workspaceRoutes(db));
+  app.use('/api', boardRoutes(db));
+  app.use('/api', cardRoutes(db));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
@@ -25,6 +30,10 @@ export function createApp(db: DB) {
 
   // Last line of defence: never leak stack traces, never hang the request.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof HttpError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     if (err instanceof ZodError) {
       res.status(400).json({ error: 'Invalid input', details: err.issues });
       return;

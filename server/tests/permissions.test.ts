@@ -1,50 +1,20 @@
 import request from 'supertest';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../src/app';
-import { openDb, type DB } from '../src/db';
+import { makeEnv, setupWorkspace, signup as signupIn, type Env } from './helpers';
 
-type Agent = ReturnType<typeof request.agent>;
-
-let db: DB;
-let app: ReturnType<typeof createApp>;
+let env: Env;
+let db: Env['db'];
+let app: Env['app'];
 
 // Each test gets a brand-new empty in-memory database.
 beforeEach(() => {
-  db = openDb(':memory:');
-  app = createApp(db);
+  env = makeEnv();
+  db = env.db;
+  app = env.app;
 });
 
-async function signup(name: string): Promise<{ agent: Agent; id: string; email: string }> {
-  const agent = request.agent(app); // an agent remembers cookies, like a browser tab
-  const email = `${name.toLowerCase()}@test.com`;
-  const res = await agent.post('/api/auth/signup').send({ email, name, password: 'password123' });
-  expect(res.status).toBe(201);
-  return { agent, id: res.body.id, email };
-}
-
-// Builds a workspace with one person in every role.
-async function setup() {
-  const owner = await signup('Owner');
-  const ws = await owner.agent.post('/api/workspaces').send({ name: 'Acme' });
-  const workspaceId: string = ws.body.id;
-
-  const join = async (name: string, role: 'admin' | 'member' | 'viewer') => {
-    const person = await signup(name);
-    const invite = await owner.agent
-      .post(`/api/workspaces/${workspaceId}/invites`)
-      .send({ role });
-    expect(invite.status).toBe(201);
-    const accepted = await person.agent.post(`/api/invites/${invite.body.token}/accept`);
-    expect(accepted.status).toBe(200);
-    return person;
-  };
-
-  const admin = await join('Admin', 'admin');
-  const member = await join('Member', 'member');
-  const viewer = await join('Viewer', 'viewer');
-  const outsider = await signup('Outsider');
-  return { owner, admin, member, viewer, outsider, workspaceId };
-}
+const signup = (name: string) => signupIn(env, name);
+const setup = () => setupWorkspace(env);
 
 describe('authentication', () => {
   it('stores passwords hashed, never as plain text', async () => {

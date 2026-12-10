@@ -15,19 +15,21 @@ declare global {
   namespace Express {
     interface Request {
       role?: Role;
+      workspaceId?: string;
     }
   }
 }
 
-// Route guard. Expects a `:workspaceId` URL parameter and a logged-in user.
-//  - not a member  -> 404 (we do not even confirm the workspace exists)
-//  - role too low  -> 403
-export const requireRole =
-  (db: DB, min: Role) =>
+// Route guard. `resolve` finds the workspace that a request is about.
+//  - not a member (or the thing does not exist) -> 404, so we never confirm it exists
+//  - role too low                                -> 403
+export const requireRoleVia =
+  (db: DB, min: Role, resolve: (req: Request) => string | null) =>
   (req: Request, res: Response, next: NextFunction): void => {
-    const role = req.user ? getRole(db, req.user.id, String(req.params.workspaceId)) : null;
-    if (!role) {
-      res.status(404).json({ error: 'Workspace not found' });
+    const workspaceId = resolve(req);
+    const role = req.user && workspaceId ? getRole(db, req.user.id, workspaceId) : null;
+    if (!workspaceId || !role) {
+      res.status(404).json({ error: 'Not found' });
       return;
     }
     if (!atLeast(role, min)) {
@@ -35,5 +37,68 @@ export const requireRole =
       return;
     }
     req.role = role;
+    req.workspaceId = workspaceId;
     next();
   };
+
+// Guard for URLs that contain :workspaceId.
+export const requireRole = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) => String(req.params.workspaceId));
+
+// ---- Finding the workspace that owns a board / list / card / ... ------------
+const one = (db: DB, sql: string, id: unknown): string | null => {
+  const row = db.prepare(sql).get(String(id)) as { workspace_id: string } | undefined;
+  return row?.workspace_id ?? null;
+};
+
+export const viaBoard = (db: DB, min: Role, param = 'boardId') =>
+  requireRoleVia(db, min, (req) =>
+    one(db, 'SELECT workspace_id FROM boards WHERE id = ?', req.params[param]),
+  );
+
+export const viaList = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) =>
+    one(
+      db,
+      `SELECT b.workspace_id FROM lists l JOIN boards b ON b.id = l.board_id WHERE l.id = ?`,
+      req.params.listId,
+    ),
+  );
+
+export const viaCard = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) =>
+    one(
+      db,
+      `SELECT b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id WHERE c.id = ?`,
+      req.params.cardId,
+    ),
+  );
+
+export const viaLabel = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) =>
+    one(
+      db,
+      `SELECT b.workspace_id FROM labels l JOIN boards b ON b.id = l.board_id WHERE l.id = ?`,
+      req.params.labelId,
+    ),
+  );
+
+export const viaChecklistItem = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) =>
+    one(
+      db,
+      `SELECT b.workspace_id FROM checklist_items i
+       JOIN cards c ON c.id = i.card_id JOIN boards b ON b.id = c.board_id WHERE i.id = ?`,
+      req.params.itemId,
+    ),
+  );
+
+export const viaComment = (db: DB, min: Role) =>
+  requireRoleVia(db, min, (req) =>
+    one(
+      db,
+      `SELECT b.workspace_id FROM comments m
+       JOIN cards c ON c.id = m.card_id JOIN boards b ON b.id = c.board_id WHERE m.id = ?`,
+      req.params.commentId,
+    ),
+  );
