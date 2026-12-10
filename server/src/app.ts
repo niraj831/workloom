@@ -1,5 +1,7 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { ZodError } from 'zod';
 import { loadUser } from './auth';
 import type { DB } from './db';
@@ -30,6 +32,18 @@ export function createApp(db: DB, hub: Hub = new Hub(db)) {
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
+
+  const clientBuild = resolve(__dirname, '../../../client/dist');
+  const clientEntry = join(clientBuild, 'index.html');
+  if (existsSync(clientEntry)) {
+    app.use(express.static(clientBuild));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || !req.accepts('html')) return next();
+      res.sendFile(clientEntry, (error) => {
+        if (error) next(error);
+      });
+    });
+  }
 
   // Last line of defence: never leak stack traces, never hang the request.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

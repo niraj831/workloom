@@ -47,7 +47,16 @@ npm --prefix client run build
 
 ## Production
 
-Build both applications, serve `client/dist` with the host's static-file support, and run `npm --prefix server start`. The server expects Node.js and a persistent SQLite volume for `workloom.db`.
+Build the client and server, then run `npm --prefix server start`. When `client/dist` is present, the server serves the React app and API from one origin, including WebSocket connections. The included Dockerfile builds both apps into one production image.
+
+For a single-service Railway deployment, deploy the repository root; Railway will use the Dockerfile. Attach a persistent volume mounted at `/data`, and set:
+
+```text
+DB_FILE=/data/workloom.db
+NODE_ENV=production
+```
+
+Set the health-check path to `/api/health`. Railway provides the `PORT` value automatically. The app uses SQLite, so the persistent volume is required to retain data across deployments and restarts.
 
 ## Submission documents
 
