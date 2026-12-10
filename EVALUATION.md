@@ -7,6 +7,7 @@
 | Authentication | HTTP-only cookie sessions, bcrypt password hashes | `server/src/routes/auth.ts`, authentication tests |
 | Workspaces and permissions | Four roles, invite links, server-side role middleware | `server/src/routes/workspaces.ts`, permissions tests |
 | Board collaboration | Lists, cards, ordering, labels, assignees, comments | `server/src/routes/boards.ts`, `server/src/routes/cards.ts` |
+| Team and presence UI | Invite acceptance, role/removal controls, live viewer and editing indicators | Workspace sidebar and WebSocket presence messages |
 | Real-time sync | WebSocket subscriptions, presence, board sequence numbers | `server/src/realtime.ts`, realtime tests |
 | Offline behavior | IndexedDB mutation queue and replay | `client/src/offline.ts` |
 | Conflict handling | Independent field revisions and conflict responses | card edit route and conflict tests |

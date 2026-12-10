@@ -1,7 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, type BoardSnapshot, type User, type Workspace } from './api'
 import { pendingCount, queueMutation, replayMutations } from './offline'
 import './App.css'
+
+type WorkspaceMember = { id: string; name: string; email: string; role: string }
+type PresenceUser = { id: string; name: string; editingCardId: string | null }
+const roleRank: Record<string, number> = { viewer: 0, member: 1, admin: 2, owner: 3 }
 
 function App() {
   const [user, setUser] = useState<User | null>(null)
@@ -21,6 +25,13 @@ function App() {
   const [dueOnly, setDueOnly] = useState(false)
   const [notifications, setNotifications] = useState<{ id: string; message: string; isRead: number }[]>([])
   const [activity, setActivity] = useState<{ id: string; actorName: string; summary: string; undo_type: string | null }[]>([])
+  const [members, setMembers] = useState<WorkspaceMember[]>([])
+  const [teamOpen, setTeamOpen] = useState(false)
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteRole, setInviteRole] = useState('member')
+  const [inviteLink, setInviteLink] = useState('')
+  const [presence, setPresence] = useState<PresenceUser[]>([])
+  const socketRef = useRef<WebSocket | null>(null)
 
   const refreshPending = async () => setPending(await pendingCount())
 
@@ -64,6 +75,34 @@ function App() {
   }, [workspace])
 
   useEffect(() => {
+    if (!workspace) {
+      setMembers([])
+      return
+    }
+    api<WorkspaceMember[]>(`/workspaces/${workspace.id}/members`)
+      .then(setMembers)
+      .catch((error) => setNotice(error.message))
+  }, [workspace])
+
+  useEffect(() => {
+    if (!user) return
+    const token = new URLSearchParams(location.search).get('invite')
+    if (!token) return
+    api<{ workspaceId: string; role: string }>(`/invites/${encodeURIComponent(token)}/accept`, { method: 'POST' })
+      .then(async (accepted) => {
+        const updated = await api<Workspace[]>('/workspaces')
+        setWorkspaces(updated)
+        const joined = updated.find((item) => item.id === accepted.workspaceId) ?? null
+        setWorkspace(joined)
+        setNotice(joined ? `Joined ${joined.name} as ${accepted.role}.` : 'Invite accepted.')
+        history.replaceState(null, '', location.pathname)
+      })
+      .catch((error) => {
+        setNotice(error instanceof Error ? error.message : 'Could not accept invite')
+      })
+  }, [user])
+
+  useEffect(() => {
     if (!user) return
     api<typeof notifications>('/notifications')
       .then(setNotifications)
@@ -81,21 +120,37 @@ function App() {
   }, [board?.board.id])
 
   useEffect(() => {
-    if (!board) return
+    setPresence([])
+    if (!board) {
+      socketRef.current = null
+      return
+    }
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(`${protocol}//${location.host}/ws`)
+    socketRef.current = socket
     socket.onopen = () => socket.send(JSON.stringify({ t: 'subscribe', boardId: board.board.id }))
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data)
+      if ((message.t === 'subscribed' || message.t === 'presence') && message.boardId === board.board.id) {
+        setPresence(message.presence ?? message.users)
+      }
       if (message.t === 'event') {
         api<BoardSnapshot>(`/boards/${board.board.id}`).then(setBoard).catch(() => undefined)
+      }
+      if (message.t === 'role' && message.boardId === board.board.id) {
+        setWorkspace((current) => current && current.id === board.board.workspaceId
+          ? { ...current, role: message.role }
+          : current)
       }
       if (message.t === 'revoked') {
         setBoard(null)
         setNotice('Your access to this board was revoked.')
       }
     }
-    return () => socket.close()
+    return () => {
+      socketRef.current = null
+      socket.close()
+    }
   }, [board?.board.id])
 
   const authenticate = async (event: FormEvent) => {
@@ -129,6 +184,79 @@ function App() {
       setWorkspace(created)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create workspace')
+    }
+  }
+
+  const inviteRoles = workspace?.role === 'owner' ? ['admin', 'member', 'viewer'] : ['member', 'viewer']
+  useEffect(() => {
+    if (!inviteRoles.includes(inviteRole)) setInviteRole(inviteRoles[0])
+  }, [workspace?.id, workspace?.role])
+
+  const canManageMember = (member: WorkspaceMember) => {
+    if (!workspace || member.role === 'owner') return false
+    return workspace.role === 'owner' || (
+      workspace.role === 'admin' && (roleRank[member.role] ?? 0) < roleRank.admin
+    )
+  }
+
+  const createInvite = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!workspace) return
+    try {
+      const invite = await api<{ token: string }>(`/workspaces/${workspace.id}/invites`, {
+        method: 'POST',
+        body: JSON.stringify({
+          role: inviteRole,
+          ...(inviteEmail.trim() ? { email: inviteEmail.trim() } : {}),
+        }),
+      })
+      setInviteLink(`${location.origin}/?invite=${encodeURIComponent(invite.token)}`)
+      setInviteEmail('')
+      setNotice('Invite link created. Share it with the invited person.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not create invite')
+    }
+  }
+
+  const copyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteLink)
+      setNotice('Invite link copied.')
+    } catch {
+      setNotice('Copy failed. Select and copy the invite link manually.')
+    }
+  }
+
+  const updateMemberRole = async (memberId: string, role: string) => {
+    if (!workspace) return
+    try {
+      await api(`/workspaces/${workspace.id}/members/${memberId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      })
+      setMembers(await api<WorkspaceMember[]>(`/workspaces/${workspace.id}/members`))
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not update role')
+    }
+  }
+
+  const removeMember = async (member: WorkspaceMember) => {
+    if (!workspace || !user) return
+    const self = member.id === user.id
+    const action = self ? 'leave this workspace' : `remove ${member.name} from this workspace`
+    if (!window.confirm(`Are you sure you want to ${action}?`)) return
+    try {
+      await api(`/workspaces/${workspace.id}/members/${member.id}`, { method: 'DELETE' })
+      if (self) {
+        setWorkspaces((current) => current.filter((item) => item.id !== workspace.id))
+        setWorkspace(null)
+        setBoard(null)
+        setTeamOpen(false)
+      } else {
+        setMembers(await api<WorkspaceMember[]>(`/workspaces/${workspace.id}/members`))
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not remove member')
     }
   }
 
@@ -190,7 +318,15 @@ function App() {
   }
 
   const editCard = async (cardId: string, rev: number, currentTitle: string) => {
+    const socket = socketRef.current
+    const canEdit = workspace?.role !== 'viewer'
+    if (canEdit && socket?.readyState === WebSocket.OPEN && board) {
+      socket.send(JSON.stringify({ t: 'editing', boardId: board.board.id, cardId }))
+    }
     const title = window.prompt('Edit card title', currentTitle)
+    if (canEdit && socket?.readyState === WebSocket.OPEN && board) {
+      socket.send(JSON.stringify({ t: 'editing', boardId: board.board.id, cardId: null }))
+    }
     if (!title || title === currentTitle) return
     const mutation = {
       method: 'PATCH' as const,
@@ -295,6 +431,69 @@ function App() {
                 <button key={item.id} className={board?.board.id === item.id ? 'active' : ''} onClick={() => void openBoard(item.id)}>{item.name}</button>
               ))}
             </div>
+            <button className={`team-toggle${teamOpen ? ' active' : ''}`} onClick={() => setTeamOpen((open) => !open)}>
+              Team & invites <span>{members.length}</span>
+            </button>
+            {teamOpen && (
+              <section className="team-panel">
+                <strong>Workspace members</strong>
+                <div className="member-list">
+                  {members.map((member) => {
+                    const self = member.id === user.id
+                    const mayManage = canManageMember(member)
+                    const mayLeave = self && workspace.role !== 'owner'
+                    const manageableRoles = ['viewer', 'member', 'admin'].filter((role) =>
+                      (roleRank[role] ?? 0) < (roleRank[workspace.role] ?? 0),
+                    )
+                    return (
+                      <div className="member-row" key={member.id}>
+                        <div className="member-info">
+                          <b>{member.name}{self ? ' (you)' : ''}</b>
+                          <small>{member.email}</small>
+                        </div>
+                        {mayManage ? (
+                          <select
+                            aria-label={`Role for ${member.name}`}
+                            value={member.role}
+                            onChange={(event) => void updateMemberRole(member.id, event.target.value)}
+                          >
+                            {manageableRoles.map((role) => <option key={role} value={role}>{role}</option>)}
+                          </select>
+                        ) : <span className="member-role">{member.role}</span>}
+                        {(mayManage || mayLeave) && (
+                          <button
+                            className="remove-member"
+                            aria-label={self ? 'Leave workspace' : `Remove ${member.name}`}
+                            onClick={() => void removeMember(member)}
+                          >{self ? 'Leave' : '×'}</button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+                {(workspace.role === 'owner' || workspace.role === 'admin') && (
+                  <form className="invite-form" onSubmit={createInvite}>
+                    <strong>Invite someone</strong>
+                    <input
+                      type="email"
+                      value={inviteEmail}
+                      onChange={(event) => setInviteEmail(event.target.value)}
+                      placeholder="Email (optional)"
+                    />
+                    <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
+                      {inviteRoles.map((role) => <option key={role} value={role}>{role}</option>)}
+                    </select>
+                    <button type="submit">Create invite link</button>
+                    {inviteLink && (
+                      <div className="invite-link">
+                        <input aria-label="Invite link" readOnly value={inviteLink} onFocus={(event) => event.currentTarget.select()} />
+                        <button type="button" onClick={() => void copyInviteLink()}>Copy</button>
+                      </div>
+                    )}
+                  </form>
+                )}
+              </section>
+            )}
           </>
         )}
         <div className="profile">
@@ -316,6 +515,22 @@ function App() {
             {pending > 0 && <span className="pending">{pending} queued</span>}
             {pending > 0 && online && <button onClick={() => void replay()}>Sync now</button>}
           </div>
+          {board && (
+            <div className="presence-list" title={presence.map((person) => person.name).join(', ')}>
+              <span>{presence.length} viewing</span>
+              <div className="presence-avatars">
+                {presence.slice(0, 5).map((person) => (
+                  <span className={person.editingCardId ? 'presence-avatar editing' : 'presence-avatar'} key={person.id} title={`${person.name}${person.editingCardId ? ' is editing' : ''}`}>
+                    {person.name.charAt(0).toUpperCase()}
+                  </span>
+                ))}
+                {presence.length > 5 && <span className="presence-more">+{presence.length - 5}</span>}
+              </div>
+              {presence.some((person) => person.editingCardId) && (
+                <small>{presence.filter((person) => person.editingCardId).map((person) => person.name).join(', ')} editing</small>
+              )}
+            </div>
+          )}
         </header>
         {board && (
           <div className="board-tools">
