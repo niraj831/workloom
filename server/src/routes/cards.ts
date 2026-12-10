@@ -16,6 +16,7 @@ import {
 } from '../permissions';
 import { actorOf, type Hub } from '../realtime';
 import { atLeast } from '../roles';
+import { recordActivity } from './features';
 
 const id = () => crypto.randomUUID();
 
@@ -153,6 +154,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
   router.patch('/cards/:cardId', viaCard(db, 'member'), (req, res) => {
     const edit = editCardSchema.parse(req.body);
     const cardId = String(req.params.cardId);
+    const beforeTitle = edit.title === undefined ? null : (
+      db.prepare('SELECT title FROM cards WHERE id = ?').get(cardId) as { title: string }
+    ).title;
 
     // Conflict rule (the heart of "no silent lost updates"):
     // each field remembers the revision at which it last changed. An edit is applied
@@ -190,7 +194,13 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       return { rev: applied.length > 0 ? newRev : card.rev, applied, conflicts };
     })();
 
-    if (result.applied.length > 0) hub.cardChanged(cardId, actorOf(req), result.applied.includes('description'));
+    if (result.applied.length > 0) {
+      hub.cardChanged(cardId, actorOf(req), result.applied.includes('description'));
+      if (beforeTitle !== null && result.applied.includes('title')) {
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'rename-card',
+          `Renamed a card to "${edit.title}"`, 'card-title', { cardId, title: beforeTitle });
+      }
+    }
     res.json({ ok: true, ...result });
   });
 
@@ -199,6 +209,8 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const body = moveCardSchema.parse(req.body);
     const cardId = String(req.params.cardId);
     if (body.afterId === cardId) throw new HttpError(400, 'A card cannot be placed after itself');
+    const before = db.prepare('SELECT list_id, position FROM cards WHERE id = ?').get(cardId) as
+      { list_id: string; position: string };
     const result = db.transaction(() => {
       const boardId = boardOfCard(cardId);
       const target = db
@@ -217,16 +229,23 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       return { listId: body.listId, position: pos };
     })();
     hub.cardChanged(cardId, actorOf(req));
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'move-card', 'Moved a card',
+      'card-move', { cardId, listId: before.list_id, position: before.position });
     res.json({ id: cardId, ...result });
   });
 
   router.post('/cards/:cardId/archive', viaCard(db, 'member'), (req, res) => {
+    const cardId = String(req.params.cardId);
+    const before = db.prepare('SELECT archived_at FROM cards WHERE id = ?').get(cardId) as
+      { archived_at: number | null };
     db.prepare('UPDATE cards SET archived_at = ?, updated_at = ? WHERE id = ?').run(
       Date.now(),
       Date.now(),
-      req.params.cardId,
+      cardId,
     );
-    hub.cardChanged(String(req.params.cardId), actorOf(req)); // shows up as "removed" for watchers
+    hub.cardChanged(cardId, actorOf(req)); // shows up as "removed" for watchers
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'archive-card', 'Archived a card',
+      'card-archive', { cardId, archivedAt: before.archived_at });
     res.json({ ok: true });
   });
 
@@ -259,6 +278,16 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       userId,
     );
     touch(String(req.params.cardId));
+    const card = db.prepare('SELECT title, board_id FROM cards WHERE id = ?').get(req.params.cardId) as
+      { title: string; board_id: string };
+    if (userId !== req.user!.id) {
+      db.prepare(
+        `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(crypto.randomUUID(), userId, card.board_id, req.params.cardId,
+        `You were assigned to "${card.title}"`, Date.now());
+    }
+    recordActivity(db, card.board_id, req.user!.id, 'assign', `Assigned someone to "${card.title}"`);
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ ok: true });
   });
@@ -368,6 +397,19 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       body,
       Date.now(),
     );
+    const card = db.prepare('SELECT title, board_id FROM cards WHERE id = ?').get(req.params.cardId) as
+      { title: string; board_id: string };
+    const assignees = db.prepare('SELECT user_id FROM card_assignees WHERE card_id = ?')
+      .all(req.params.cardId) as { user_id: string }[];
+    for (const assignee of assignees) {
+      if (assignee.user_id === req.user!.id) continue;
+      db.prepare(
+        `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(crypto.randomUUID(), assignee.user_id, card.board_id, req.params.cardId,
+        `New comment on "${card.title}"`, Date.now());
+    }
+    recordActivity(db, card.board_id, req.user!.id, 'comment', `Commented on "${card.title}"`);
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ id: commentId, body });
   });

@@ -116,6 +116,28 @@ CREATE TABLE IF NOT EXISTS comments (
   body       TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS board_activity (
+  id         TEXT PRIMARY KEY,
+  board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  actor_id   TEXT NOT NULL REFERENCES users(id),
+  action     TEXT NOT NULL,
+  summary    TEXT NOT NULL,
+  undo_type  TEXT,
+  undo_json  TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_board ON board_activity (board_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  card_id    TEXT,
+  message    TEXT NOT NULL,
+  is_read    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications (user_id, created_at);
 `;
 
 // Adds a column to a table that already exists in an older database file.

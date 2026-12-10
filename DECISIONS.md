@@ -23,8 +23,16 @@ The most important technical decisions in Workloom, what I rejected, and why.
 
 ## 4. Real-time sync and conflict handling
 
-TODO: write after Stage 3 (WebSocket sync). Cover what I chose, the options I rejected, and why.
+**Chosen:** HTTP routes perform writes and a server-side WebSocket Hub broadcasts board events. Each board has a monotonically increasing sequence number.
+**Rejected:** Allowing clients to write directly over WebSockets.
+**Why:** HTTP routes remain one authoritative permission boundary for both normal and live use. Sequence numbers let the client detect resync needs and give events a stable order.
+
+Card fields have independent revisions. An edit is accepted only when that field has not changed since the editor's base revision. Different fields can merge; same-field edits report the winning server value instead of silently overwriting it.
 
 ## 5. Card ordering and offline conflict resolution
 
-TODO: write after Stage 4. Cover how card order stays identical for every user and how offline changes are merged.
+**Chosen:** Lexicographic fractional positions plus an IndexedDB mutation queue in the React client.
+**Rejected:** Sending array indexes or storing a single global sort integer for every card.
+**Why:** Fractional positions create a stable position between neighbouring cards without rewriting an entire list. This reduces collisions during concurrent reordering.
+
+Offline create, edit, and move mutations are stored in arrival order and replayed in that order after reconnection. Failed stale edits are surfaced as conflicts; the server remains authoritative and the UI asks the user to resolve same-field conflicts rather than pretending replay succeeded.

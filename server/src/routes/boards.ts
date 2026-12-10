@@ -7,6 +7,7 @@ import { HttpError } from '../errors';
 import { insertPosition } from '../ordering';
 import { requireRole, viaBoard, viaList } from '../permissions';
 import { actorOf, type Hub } from '../realtime';
+import { recordActivity } from './features';
 
 const nameSchema = z.object({ name: z.string().trim().min(1).max(100) });
 const afterSchema = z.object({ afterId: z.string().nullable().default(null) });
@@ -216,6 +217,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
       return pos;
     })();
     hub.listChanged(listId, actorOf(req));
+    recordActivity(db, boardId, req.user!.id, 'create-list', `Created list "${body.name}"`);
     res.status(201).json({ id: listId, name: body.name, position });
   });
 

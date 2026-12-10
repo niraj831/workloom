@@ -9,6 +9,7 @@ import { boardRoutes } from './routes/boards';
 import { cardRoutes } from './routes/cards';
 import { Hub } from './realtime';
 import { workspaceRoutes } from './routes/workspaces';
+import { featureRoutes } from './routes/features';
 
 // A function that BUILDS the app, so tests can give it a throwaway in-memory database.
 export function createApp(db: DB, hub: Hub = new Hub(db)) {
@@ -24,6 +25,7 @@ export function createApp(db: DB, hub: Hub = new Hub(db)) {
   app.use('/api', workspaceRoutes(db, hub));
   app.use('/api', boardRoutes(db, hub));
   app.use('/api', cardRoutes(db, hub));
+  app.use('/api', featureRoutes(db, hub));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found' });
