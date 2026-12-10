@@ -47,6 +47,8 @@ Measured local run (`2026-12-11`):
 | Same-field edit conflicts | 16 |
 | Event messages received across sockets | 1700 |
 | Identical snapshot count | 50 / 50 |
-| Wall-clock mutation interval | 948 ms |
+| Wall-clock mutation interval | 825 ms |
 
 The load run combined same-card title/due edits, same-card moves across lists, and concurrent card creation. It fetches and compares the board snapshot from every one of the 50 users after all operations; the test requires a single canonical snapshot across all 50.
+
+The browser offline queue is covered in `server/tests/browserOfflineQueue.test.ts`. It uses the same `public/offlineQueue.js` module served by the app, verifies localStorage persistence across a simulated page reload, retains mutations on network failure, and replay-drains them in FIFO order after reconnect.

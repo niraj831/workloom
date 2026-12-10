@@ -7,18 +7,19 @@ const api = async (path, options={}) => {
 
 const app = document.querySelector('#app');
 let me = null, workspaces = [], boardId = null, snapshot = null, socket = null, reconnectTimer = null, presence = [];
-const queueKey = 'workloom.offline.queue';
+const offlineQueue = globalThis.WorkloomOfflineQueue.createOfflineQueue(localStorage);
 
-const queue = () => JSON.parse(localStorage.getItem(queueKey) || '[]');
-const saveQueue = q => localStorage.setItem(queueKey, JSON.stringify(q));
-const enqueue = (path, options) => { const q=queue(); q.push({path,options}); saveQueue(q); renderStatus(); };
+const queue = () => offlineQueue.read();
+const enqueue = (path, options) => { offlineQueue.enqueue(path, options); renderStatus(); };
 
 async function runQueued() {
   if (!navigator.onLine) return;
-  const q=queue();
-  while(q.length) {
-    try { await api(q[0].path,q[0].options); q.shift(); saveQueue(q); }
-    catch(e) { if(e.status >= 400 && e.status < 500) { q.shift(); saveQueue(q); } break; }
+  try {
+    await offlineQueue.drain((path, options) => api(path, options));
+  } catch {
+    // A network failure leaves the remaining mutations persisted for the next reconnect.
+  } finally {
+    renderStatus();
   }
   if(boardId) await loadBoard();
 }
