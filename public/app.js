@@ -84,7 +84,14 @@ async function loadBoard() {
   } catch(e) { if(!navigator.onLine) renderStatus(); else throw e; }
 }
 
-function escapeHtml(v='') { return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]); }
+function escapeHtml(v='') {
+  return String(v)
+    .replaceAll('&','&amp;')
+    .replaceAll('<','&lt;')
+    .replaceAll('>','&gt;')
+    .replaceAll('"','&quot;')
+    .replaceAll("'",'&#39;');
+}
 
 function renderBoard() {
   if(!snapshot)return;
