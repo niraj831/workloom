@@ -16,8 +16,10 @@ describe('50-user same-board load', () => {
 
   it('connects 50 users and converges one board under concurrent writes', async () => {
     const setup = await setupBoard(env);
-    const list = await setup.mkList('Load');
-    const card = await setup.mkCard(list, 'Shared');
+    const todo = await setup.mkList('Load');
+    const done = await setup.mkList('Done');
+    const shared = await setup.mkCard(todo, 'Shared');
+    await setup.mkCard(todo, 'Movable');
     const users = [setup.owner];
 
     for (let i = 1; i <= 49; i++) {
@@ -37,39 +39,73 @@ describe('50-user same-board load', () => {
     }));
 
     const started = performance.now();
-    const writes = await Promise.all(users.map((person, i) =>
-      person.agent.patch(`/api/cards/${card}`).send({
-        baseRev: 1,
-        title: `Shared ${i}`,
-        dueAt: i,
-      }),
-    ));
+    const writes = await Promise.all(users.map((person, i) => {
+      if (i % 3 === 0) {
+        return person.agent.patch(`/api/cards/${shared}`).send({
+          baseRev: 1,
+          title: `Shared ${i}`,
+          dueAt: i,
+        });
+      }
+      if (i % 3 === 1) {
+        return person.agent.patch(`/api/cards/${shared}/move`).send({
+          listId: i % 6 === 1 ? todo : done,
+          afterId: null,
+        });
+      }
+      return person.agent.post(`/api/lists/${todo}/cards`).send({
+        title: `Concurrent ${i}`,
+      });
+    }));
     const elapsedMs = performance.now() - started;
     const successes = writes.filter((response) => response.status < 300).length;
-    const conflicts = writes.filter((response) => response.status === 200 && response.body.conflicts.length > 0).length;
+    const sameFieldConflicts = writes.filter((response) =>
+      response.status === 200 &&
+      Array.isArray(response.body.conflicts) &&
+      response.body.conflicts.length > 0,
+    ).length;
 
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const snapshot = await setup.owner.agent.get(`/api/boards/${setup.boardId}`);
-    expect(snapshot.status).toBe(200);
+    const snapshots = await Promise.all(users.map((person) =>
+      person.agent.get(`/api/boards/${setup.boardId}`),
+    ));
+    for (const snapshot of snapshots) expect(snapshot.status).toBe(200);
+
+    const canonical = (body: any) => JSON.stringify({
+      seq: body.seq,
+      board: body.board,
+      lists: body.lists,
+      labels: body.labels,
+    });
+    const truths = snapshots.map((snapshot) => canonical(snapshot.body));
+    expect(new Set(truths).size).toBe(1);
 
     const finalEventCount = sockets.reduce(
       (total, socket) => total + socket.messages.filter((message) => message.t === 'event').length,
       0,
     );
+    const snapshot = snapshots[0];
+    const finalCard = snapshot.body.lists
+      .flatMap((list: any) => list.cards)
+      .find((card: any) => card.id === shared);
 
     console.log(JSON.stringify({
       users: users.length,
       wallClockMs: Math.round(elapsedMs),
       successfulResponses: successes,
-      sameFieldConflicts: conflicts,
+      sameFieldConflicts,
       eventMessagesSeenAcrossSockets: finalEventCount,
-      finalCardTitle: snapshot.body.lists[0].cards[0].title,
-      finalCardRev: snapshot.body.lists[0].cards[0].rev,
+      identicalSnapshotCount: truths.filter((truth) => truth === truths[0]).length,
+      finalCardTitle: finalCard.title,
+      finalCardRev: finalCard.rev,
+      finalCardListId: finalCard.listId,
     }, null, 2));
 
     expect(users).toHaveLength(50);
     expect(sockets).toHaveLength(50);
-    expect(successes).toBeGreaterThanOrEqual(1);
-    expect(snapshot.body.lists.flatMap((list: any) => list.cards)).toHaveLength(1);
+    expect(successes).toBe(50);
+    expect(sameFieldConflicts).toBeGreaterThanOrEqual(1);
+    expect(truths.filter((truth) => truth === truths[0])).toHaveLength(50);
+    expect(snapshot.body.lists.flatMap((list: any) => list.cards).length).toBe(18);
   }, 120_000);
 });

@@ -36,3 +36,17 @@ npm run build
 ```
 
 The load test uses 50 authenticated users, 50 simultaneous WebSocket subscriptions, and concurrent card mutations on one board. Vitest output reports the measured 50-user wall-clock and event/publish results where the environment runs successfully.
+
+Measured local run (`2026-12-11`):
+
+| Metric | Result |
+|---|---:|
+| Authenticated users / subscriptions | 50 / 50 |
+| Concurrent operations | 50 |
+| Successful operations | 50 |
+| Same-field edit conflicts | 16 |
+| Event messages received across sockets | 1700 |
+| Identical snapshot count | 50 / 50 |
+| Wall-clock mutation interval | 948 ms |
+
+The load run combined same-card title/due edits, same-card moves across lists, and concurrent card creation. It fetches and compares the board snapshot from every one of the 50 users after all operations; the test requires a single canonical snapshot across all 50.

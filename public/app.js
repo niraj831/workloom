@@ -26,7 +26,13 @@ async function runQueued() {
 async function request(path, options) {
   if (!navigator.onLine) { enqueue(path, options); return { queued:true }; }
   try { return await api(path,options); }
-  catch(e) { if(e.status === 0) enqueue(path,options); throw e; }
+  catch(e) {
+    if (!navigator.onLine || e.status === 0 || e instanceof TypeError) {
+      enqueue(path,options);
+      return { queued:true };
+    }
+    throw e;
+  }
 }
 
 function renderStatus() {
