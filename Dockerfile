@@ -18,6 +18,7 @@ RUN npm --prefix client run build \
 FROM node:22-bookworm-slim
 
 WORKDIR /app
+RUN mkdir -p /data
 ENV NODE_ENV=production
 ENV DB_FILE=/data/workloom.db
 
