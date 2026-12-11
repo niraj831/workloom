@@ -2,6 +2,10 @@
 
 Workloom is a real-time collaborative task board built with React, TypeScript, Express, WebSockets, and SQLite.
 
+## Live demo
+
+[Open Workloom](https://workloom-production-52c09b3a.up.railway.app/)
+
 ## Features
 
 - Email/password signup and login with secure HTTP-only sessions
