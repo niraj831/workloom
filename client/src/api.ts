@@ -4,6 +4,16 @@ export const issueTypes = ['task', 'story', 'bug', 'epic'] as const
 export type IssueType = (typeof issueTypes)[number]
 export const priorities = ['highest', 'high', 'medium', 'low', 'lowest'] as const
 export type Priority = (typeof priorities)[number]
+export type Sprint = {
+  id: string
+  boardId: string
+  name: string
+  goal: string
+  status: 'planned' | 'active' | 'completed'
+  startsAt: number | null
+  endsAt: number | null
+  createdAt: number
+}
 export type Card = {
   id: string
   listId: string
@@ -12,6 +22,7 @@ export type Card = {
   issueType: IssueType
   priority: Priority
   storyPoints: number | null
+  sprintId: string | null
   position: string
   dueAt: number | null
   assigneeIds: string[]
@@ -28,6 +39,7 @@ export type CardDetail = {
   issueType: IssueType
   priority: Priority
   storyPoints: number | null
+  sprintId: string | null
   dueAt: number | null
   archived: boolean
   rev: number
@@ -55,6 +67,7 @@ export type BoardSnapshot = {
   board: { id: string; workspaceId: string; name: string; archived: boolean }
   lists: BoardList[]
   labels: { id: string; name: string; color: string }[]
+  sprints: Sprint[]
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {

@@ -19,6 +19,7 @@ export interface CardItem {
   issueType: IssueType;
   priority: Priority;
   storyPoints: number | null;
+  sprintId: string | null;
   position: string;
   dueAt: number | null;
   rev: number;
@@ -36,6 +37,16 @@ export interface ListItem {
   id: string;
   name: string;
   position: string;
+}
+export interface SprintItem {
+  id: string;
+  boardId: string;
+  name: string;
+  goal: string;
+  status: 'planned' | 'active' | 'completed';
+  startsAt: number | null;
+  endsAt: number | null;
+  createdAt: number;
 }
 export interface LabelItem {
   id: string;
@@ -55,6 +66,7 @@ export interface BoardState {
   lists: Record<string, ListItem>;
   cards: Record<string, CardItem>;
   labels: Record<string, LabelItem>;
+  sprints: Record<string, SprintItem>;
 }
 
 export interface Actor {
@@ -83,10 +95,18 @@ export interface Snapshot {
   board: BoardInfo;
   lists: (ListItem & { cards: CardItem[] })[];
   labels: LabelItem[];
+  sprints: SprintItem[];
 }
 
 export function fromSnapshot(snap: Snapshot): BoardState {
-  const state: BoardState = { seq: snap.seq, board: snap.board, lists: {}, cards: {}, labels: {} };
+  const state: BoardState = {
+    seq: snap.seq,
+    board: snap.board,
+    lists: {},
+    cards: {},
+    labels: {},
+    sprints: Object.fromEntries((snap.sprints ?? []).map((sprint) => [sprint.id, sprint])),
+  };
   for (const list of snap.lists) {
     state.lists[list.id] = { id: list.id, name: list.name, position: list.position };
     for (const card of list.cards) state.cards[card.id] = { ...card, listId: list.id };

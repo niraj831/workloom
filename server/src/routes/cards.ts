@@ -127,7 +127,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const cardId = String(req.params.cardId);
     const card = db
       .prepare(
-        `SELECT id, list_id, board_id, title, description, issue_type, priority, story_points,
+        `SELECT id, list_id, board_id, title, description, issue_type, priority, story_points, sprint_id,
                 due_at, archived_at, created_at, updated_at, rev
          FROM cards WHERE id = ?`,
       )
@@ -164,6 +164,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       issueType: card.issue_type,
       priority: card.priority,
       storyPoints: card.story_points,
+      sprintId: card.sprint_id,
       dueAt: card.due_at,
       archived: card.archived_at !== null,
       createdAt: card.created_at,
@@ -294,6 +295,32 @@ export function cardRoutes(db: DB, hub: Hub): Router {
         undoPayload: { cardId, listId: before.list_id, position: before.position },
       });
     res.json({ id: cardId, ...result });
+  });
+
+  router.patch('/cards/:cardId/sprint', viaCard(db, 'member'), (req, res) => {
+    const body = z.object({ sprintId: z.string().nullable() }).parse(req.body);
+    const cardId = String(req.params.cardId);
+    const card = db.prepare('SELECT board_id, sprint_id FROM cards WHERE id = ?')
+      .get(cardId) as { board_id: string; sprint_id: string | null };
+    if (body.sprintId !== null) {
+      const sprint = db.prepare('SELECT board_id, status FROM sprints WHERE id = ?')
+        .get(body.sprintId) as { board_id: string; status: string } | undefined;
+      if (!sprint || sprint.board_id !== card.board_id) throw new HttpError(404, 'Sprint not found on this board');
+      if (sprint.status === 'completed') throw new HttpError(409, 'Issues cannot be added to a completed sprint');
+    }
+    if (card.sprint_id === body.sprintId) return res.json({ ok: true });
+    db.prepare('UPDATE cards SET sprint_id = ?, rev = rev + 1, updated_at = ? WHERE id = ?')
+      .run(body.sprintId, Date.now(), cardId);
+    hub.cardChanged(cardId, actorOf(req));
+    recordActivity(
+      db,
+      boardOfCard(cardId),
+      req.user!.id,
+      'assign-sprint',
+      body.sprintId ? 'Added an issue to a sprint' : 'Moved an issue to the backlog',
+      { cardId },
+    );
+    res.json({ ok: true });
   });
 
   router.post('/cards/:cardId/archive', viaCard(db, 'member'), (req, res) => {

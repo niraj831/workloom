@@ -12,6 +12,7 @@ Workloom is a real-time collaborative task board built with React, TypeScript, E
 - Workspaces, role-based access, invitations, and instant access revocation
 - Full card details: descriptions, assignees, labels, due dates, checklists, and comments
 - Jira-lite issue metadata: task/story/bug/epic types, five priority levels, story points, and type/priority filters
+- Backlog and sprint planning with issue assignment, sprint goals, single-active-sprint enforcement, and real-time updates
 - Board/list/card archive and restore, list reordering, and assignee/label/due-date filters
 - Board and per-card activity history with safe undo for the actor's latest unchanged card action
 - Assignment, comment mention, and due-within-24-hours notifications

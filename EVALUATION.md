@@ -8,6 +8,7 @@
 | Workspaces and permissions | Four roles, invite links, server-side role middleware | `server/src/routes/workspaces.ts`, permissions tests |
 | Board collaboration | Card descriptions, assignees, labels, due dates, checklists, comments; board/list/card archive and restore; list ordering and assignee/label/date filters | `server/src/routes/boards.ts`, `server/src/routes/cards.ts`, `client/src/App.tsx`, `client/src/CardDetails.tsx` |
 | Jira-lite issue metadata | Issue type, priority, story-point estimate, type/priority filters, and concurrent field conflict handling | Card APIs, issue detail form, live board snapshots, and metadata conflict tests |
+| Backlog and sprints | Planned/active/completed sprints, sprint goals, issue assignment, one active sprint per board, and live resynchronization | Sprint APIs, backlog view, and sprint planning tests |
 | Team and presence UI | Invite acceptance, role/removal controls, live viewer and editing indicators | Workspace sidebar and WebSocket presence messages |
 | Real-time sync | WebSocket subscriptions, presence, board sequence numbers | `server/src/realtime.ts`, realtime tests |
 | Offline behavior | IndexedDB mutation queue and replay | `client/src/offline.ts` |
@@ -45,8 +46,8 @@ The script was run locally on 2026-12-11 against the Workloom server:
   "concurrentUsers": 50,
   "successfulWrites": 50,
   "failedWrites": 0,
-  "p50Ms": 144,
-  "p95Ms": 191,
-  "maxMs": 194
+  "p50Ms": 514,
+  "p95Ms": 1045,
+  "maxMs": 1067
 }
 ```

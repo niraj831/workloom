@@ -70,7 +70,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
 
     const cards = db
       .prepare(
-        `SELECT c.id, c.list_id, c.title, c.issue_type, c.priority, c.story_points,
+        `SELECT c.id, c.list_id, c.title, c.issue_type, c.priority, c.story_points, c.sprint_id,
                 c.position, c.due_at, c.rev FROM cards c
          JOIN lists l ON l.id = c.list_id
          WHERE c.board_id = ? AND c.archived_at IS NULL AND l.archived_at IS NULL
@@ -83,6 +83,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
         issue_type: IssueType;
         priority: Priority;
         story_points: number | null;
+        sprint_id: string | null;
         position: string;
         due_at: number | null;
         rev: number;
@@ -128,6 +129,13 @@ export function boardRoutes(db: DB, hub: Hub): Router {
     const labels = db
       .prepare('SELECT id, name, color FROM labels WHERE board_id = ? ORDER BY name')
       .all(boardId);
+    const sprints = db
+      .prepare(
+        `SELECT id, board_id AS boardId, name, goal, status, starts_at AS startsAt,
+                ends_at AS endsAt, created_at AS createdAt
+         FROM sprints WHERE board_id = ? ORDER BY created_at, id`,
+      )
+      .all(boardId);
 
     res.json({
       seq: board.seq,
@@ -149,6 +157,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
             issueType: c.issue_type,
             priority: c.priority,
             storyPoints: c.story_points,
+            sprintId: c.sprint_id,
             position: c.position,
             dueAt: c.due_at,
             assigneeIds: assignees.get(c.id) ?? [],
@@ -158,7 +167,106 @@ export function boardRoutes(db: DB, hub: Hub): Router {
           })),
       })),
       labels,
+      sprints,
     });
+  });
+
+  const sprintCreateSchema = z.object({
+    name: z.string().trim().min(1).max(100),
+    goal: z.string().trim().max(1000).default(''),
+  });
+  const sprintEditSchema = z.object({
+    name: z.string().trim().min(1).max(100).optional(),
+    goal: z.string().trim().max(1000).optional(),
+  }).refine((value) => value.name !== undefined || value.goal !== undefined, 'Nothing to change');
+
+  router.post('/boards/:boardId/sprints', viaBoard(db, 'member'), (req, res) => {
+    const body = sprintCreateSchema.parse(req.body);
+    const boardId = String(req.params.boardId);
+    const sprintId = id();
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO sprints (id, board_id, name, goal, status, created_at)
+       VALUES (?, ?, ?, ?, 'planned', ?)`,
+    ).run(sprintId, boardId, body.name, body.goal, now);
+    recordActivity(db, boardId, req.user!.id, 'create-sprint', `Created sprint "${body.name}"`);
+    hub.resync(boardId, actorOf(req));
+    res.status(201).json({
+      id: sprintId,
+      boardId,
+      name: body.name,
+      goal: body.goal,
+      status: 'planned',
+      startsAt: null,
+      endsAt: null,
+      createdAt: now,
+    });
+  });
+
+  router.patch('/boards/:boardId/sprints/:sprintId', viaBoard(db, 'member'), (req, res) => {
+    const body = sprintEditSchema.parse(req.body);
+    const boardId = String(req.params.boardId);
+    const sprintId = String(req.params.sprintId);
+    const sprint = db.prepare('SELECT status FROM sprints WHERE id = ? AND board_id = ?')
+      .get(sprintId, boardId) as { status: string } | undefined;
+    if (!sprint) throw new HttpError(404, 'Sprint not found on this board');
+    if (sprint.status !== 'planned') throw new HttpError(409, 'Only planned sprints can be edited');
+    db.prepare('UPDATE sprints SET name = COALESCE(?, name), goal = COALESCE(?, goal) WHERE id = ?')
+      .run(body.name ?? null, body.goal ?? null, sprintId);
+    recordActivity(db, boardId, req.user!.id, 'edit-sprint', `Updated sprint "${body.name ?? 'goal'}"`);
+    hub.resync(boardId, actorOf(req));
+    res.json({ ok: true });
+  });
+
+  router.post('/boards/:boardId/sprints/:sprintId/start', viaBoard(db, 'member'), (req, res) => {
+    const boardId = String(req.params.boardId);
+    const sprintId = String(req.params.sprintId);
+    const result = db.transaction(() => {
+      const sprint = db.prepare('SELECT status FROM sprints WHERE id = ? AND board_id = ?')
+        .get(sprintId, boardId) as { status: string } | undefined;
+      if (!sprint) throw new HttpError(404, 'Sprint not found on this board');
+      if (sprint.status !== 'planned') throw new HttpError(409, 'Only planned sprints can be started');
+      const active = db.prepare("SELECT 1 FROM sprints WHERE board_id = ? AND status = 'active'").get(boardId);
+      if (active) throw new HttpError(409, 'Complete the active sprint before starting another');
+      const startsAt = Date.now();
+      const endsAt = startsAt + 14 * 24 * 60 * 60 * 1000;
+      db.prepare("UPDATE sprints SET status = 'active', starts_at = ?, ends_at = ? WHERE id = ?")
+        .run(startsAt, endsAt, sprintId);
+      return { startsAt, endsAt };
+    })();
+    recordActivity(db, boardId, req.user!.id, 'start-sprint', 'Started a sprint');
+    hub.resync(boardId, actorOf(req));
+    res.json({ ok: true, ...result });
+  });
+
+  router.post('/boards/:boardId/sprints/:sprintId/complete', viaBoard(db, 'member'), (req, res) => {
+    const boardId = String(req.params.boardId);
+    const sprintId = String(req.params.sprintId);
+    const result = db.prepare("UPDATE sprints SET status = 'completed' WHERE id = ? AND board_id = ? AND status = 'active'")
+      .run(sprintId, boardId);
+    if (result.changes === 0) {
+      const exists = db.prepare('SELECT 1 FROM sprints WHERE id = ? AND board_id = ?').get(sprintId, boardId);
+      if (!exists) throw new HttpError(404, 'Sprint not found on this board');
+      throw new HttpError(409, 'Only an active sprint can be completed');
+    }
+    recordActivity(db, boardId, req.user!.id, 'complete-sprint', 'Completed a sprint');
+    hub.resync(boardId, actorOf(req));
+    res.json({ ok: true });
+  });
+
+  router.delete('/boards/:boardId/sprints/:sprintId', viaBoard(db, 'member'), (req, res) => {
+    const boardId = String(req.params.boardId);
+    const sprintId = String(req.params.sprintId);
+    const sprint = db.prepare('SELECT name, status FROM sprints WHERE id = ? AND board_id = ?')
+      .get(sprintId, boardId) as { name: string; status: string } | undefined;
+    if (!sprint) throw new HttpError(404, 'Sprint not found on this board');
+    if (sprint.status !== 'planned') throw new HttpError(409, 'Only planned sprints can be deleted');
+    db.prepare('UPDATE cards SET sprint_id = NULL, rev = rev + 1, updated_at = ? WHERE sprint_id = ?')
+      .run(Date.now(), sprintId);
+    db.prepare('DELETE FROM sprints WHERE id = ?').run(sprintId);
+    recordActivity(db, boardId, req.user!.id, 'delete-sprint', `Deleted sprint "${sprint.name}"`);
+    hub.resync(boardId, actorOf(req));
+    res.json({ ok: true });
   });
 
   // Everything archived on a board, so the UI can offer "restore".

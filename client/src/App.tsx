@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, issueTypes, priorities, type ArchivedItems, type BoardSnapshot, type User, type Workspace } from './api'
 import { CardDetails } from './CardDetails'
+import { Backlog } from './Backlog'
 import { pendingCount, queueMutation, replayMutations } from './offline'
 import './App.css'
 
@@ -27,6 +28,7 @@ function App() {
   const [boards, setBoards] = useState<{ id: string; name: string; archived?: boolean }[]>([])
   const [showArchivedBoards, setShowArchivedBoards] = useState(false)
   const [board, setBoard] = useState<BoardSnapshot | null>(null)
+  const [boardView, setBoardView] = useState<'board' | 'backlog'>('board')
   const [archivedItems, setArchivedItems] = useState<ArchivedItems>({ lists: [], cards: [] })
   const [online, setOnline] = useState(navigator.onLine)
   const [pending, setPending] = useState(0)
@@ -529,6 +531,7 @@ function App() {
       setSelectedCardId(null)
       setArchivedItems({ lists: [], cards: [] })
       setBoard(opened)
+      setBoardView('board')
       activeBoardIdRef.current = boardId
       await refreshArchivedItems(boardId)
     } catch (error) {
@@ -877,6 +880,12 @@ function App() {
             {pending > 0 && online && <button onClick={() => void replay()}>Sync now</button>}
           </div>
           {board && (
+            <nav className="board-view-tabs" aria-label="Board views">
+              <button type="button" className={boardView === 'board' ? 'active' : ''} onClick={() => setBoardView('board')}>Board</button>
+              <button type="button" className={boardView === 'backlog' ? 'active' : ''} onClick={() => setBoardView('backlog')}>Backlog &amp; sprints</button>
+            </nav>
+          )}
+          {board && boardView === 'board' && (
             <div className="board-header-tools">
               <div className="board-actions">
                 {canWrite && <button type="button" onClick={() => void renameBoard()}>Rename board</button>}
@@ -954,7 +963,14 @@ function App() {
             View-only access. Ask a workspace admin to change your role to create or edit cards.
           </div>
         )}
-        {board ? (
+        {board && boardView === 'backlog' ? (
+          <Backlog
+            board={board}
+            canWrite={canWrite}
+            onChanged={() => refreshBoardData(board.board.id)}
+            onOpenCard={openCard}
+          />
+        ) : board ? (
           <div className="board">
             {board.lists.map((list, listIndex) => {
               const previousAfterId = listIndex <= 1 ? null : board.lists[listIndex - 2].id

@@ -52,6 +52,18 @@ CREATE TABLE IF NOT EXISTS boards (
   seq          INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS sprints (
+  id         TEXT PRIMARY KEY,
+  board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  goal       TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL CHECK (status IN ('planned','active','completed')),
+  starts_at  INTEGER,
+  ends_at    INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sprints_board ON sprints (board_id, status, created_at);
+
 CREATE TABLE IF NOT EXISTS lists (
   id          TEXT PRIMARY KEY,
   board_id    TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
@@ -71,6 +83,7 @@ CREATE TABLE IF NOT EXISTS cards (
   issue_type  TEXT NOT NULL DEFAULT 'task' CHECK (issue_type IN ('task','story','bug','epic')),
   priority    TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('highest','high','medium','low','lowest')),
   story_points INTEGER CHECK (story_points IS NULL OR (story_points >= 0 AND story_points <= 100)),
+  sprint_id   TEXT REFERENCES sprints(id) ON DELETE SET NULL,
   position    TEXT NOT NULL,
   due_at      INTEGER,
   archived_at INTEGER,
@@ -175,6 +188,7 @@ export function openDb(file: string): DB {
   addColumnIfMissing(db, 'cards', 'issue_type', "TEXT NOT NULL DEFAULT 'task' CHECK (issue_type IN ('task','story','bug','epic'))");
   addColumnIfMissing(db, 'cards', 'priority', "TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('highest','high','medium','low','lowest'))");
   addColumnIfMissing(db, 'cards', 'story_points', 'INTEGER CHECK (story_points IS NULL OR (story_points >= 0 AND story_points <= 100))');
+  addColumnIfMissing(db, 'cards', 'sprint_id', 'TEXT REFERENCES sprints(id) ON DELETE SET NULL');
   addColumnIfMissing(db, 'board_activity', 'card_id', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_activity_card ON board_activity (card_id, created_at)');
   return db;
