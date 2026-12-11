@@ -1,10 +1,17 @@
 export type User = { id: string; email: string; name: string }
 export type Workspace = { id: string; name: string; role: string }
+export const issueTypes = ['task', 'story', 'bug', 'epic'] as const
+export type IssueType = (typeof issueTypes)[number]
+export const priorities = ['highest', 'high', 'medium', 'low', 'lowest'] as const
+export type Priority = (typeof priorities)[number]
 export type Card = {
   id: string
   listId: string
   rev: number
   title: string
+  issueType: IssueType
+  priority: Priority
+  storyPoints: number | null
   position: string
   dueAt: number | null
   assigneeIds: string[]
@@ -18,6 +25,9 @@ export type CardDetail = {
   boardId: string
   title: string
   description: string
+  issueType: IssueType
+  priority: Priority
+  storyPoints: number | null
   dueAt: number | null
   archived: boolean
   rev: number

@@ -16,6 +16,7 @@ import {
 } from '../permissions';
 import { actorOf, type Hub } from '../realtime';
 import { atLeast } from '../roles';
+import { ISSUE_TYPES, PRIORITIES } from '../shared/boardState';
 import { recordActivity } from './features';
 
 const id = () => crypto.randomUUID();
@@ -23,19 +24,26 @@ const id = () => crypto.randomUUID();
 const newCardSchema = z.object({
   title: z.string().trim().min(1).max(200),
   afterId: z.string().nullable().optional(),
+  issueType: z.enum(ISSUE_TYPES).default('task'),
+  priority: z.enum(PRIORITIES).default('medium'),
+  storyPoints: z.number().int().min(0).max(100).nullable().default(null),
 });
 const editCardSchema = z
   .object({
     // The card revision the editor was looking at when they made this change.
     baseRev: z.number().int().min(1),
     title: z.string().trim().min(1).max(200),
+    issueType: z.enum(ISSUE_TYPES),
+    priority: z.enum(PRIORITIES),
+    storyPoints: z.number().int().min(0).max(100).nullable(),
     // Raw text (Markdown-style). The front end must sanitise it when displaying.
     description: z.string().max(20000),
     dueAt: z.number().int().nullable(),
   })
   .partial()
   .refine(
-    (v) => v.title !== undefined || v.description !== undefined || v.dueAt !== undefined,
+    (v) => v.title !== undefined || v.description !== undefined || v.dueAt !== undefined
+      || v.issueType !== undefined || v.priority !== undefined || v.storyPoints !== undefined,
     'Nothing to change',
   );
 const moveCardSchema = z.object({
@@ -93,14 +101,25 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       const pos = insertPosition(db, { table: 'cards', column: 'list_id' }, listId, afterId);
       const now = Date.now();
       db.prepare(
-        `INSERT INTO cards (id, list_id, board_id, title, position, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(cardId, listId, list.board_id, body.title, pos, req.user!.id, now, now);
+        `INSERT INTO cards (id, list_id, board_id, title, issue_type, priority, story_points,
+                            position, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        cardId, listId, list.board_id, body.title, body.issueType, body.priority,
+        body.storyPoints, pos, req.user!.id, now, now,
+      );
       return pos;
     })();
     hub.cardChanged(cardId, actorOf(req));
     recordActivity(db, boardOfCard(cardId), req.user!.id, 'create-card', `Created "${body.title}"`, { cardId });
-    res.status(201).json({ id: cardId, title: body.title, position });
+    res.status(201).json({
+      id: cardId,
+      title: body.title,
+      issueType: body.issueType,
+      priority: body.priority,
+      storyPoints: body.storyPoints,
+      position,
+    });
   });
 
   // Full details of one card.
@@ -108,7 +127,8 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const cardId = String(req.params.cardId);
     const card = db
       .prepare(
-        `SELECT id, list_id, board_id, title, description, due_at, archived_at, created_at, updated_at, rev
+        `SELECT id, list_id, board_id, title, description, issue_type, priority, story_points,
+                due_at, archived_at, created_at, updated_at, rev
          FROM cards WHERE id = ?`,
       )
       .get(cardId) as any;
@@ -141,6 +161,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       boardId: card.board_id,
       title: card.title,
       description: card.description,
+      issueType: card.issue_type,
+      priority: card.priority,
+      storyPoints: card.story_points,
       dueAt: card.due_at,
       archived: card.archived_at !== null,
       createdAt: card.created_at,
@@ -166,10 +189,19 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const result = db.transaction(() => {
       const card = db
         .prepare(
-          `SELECT title, description, due_at, rev, title_rev, description_rev, due_rev FROM cards WHERE id = ?`,
+          `SELECT title, description, due_at, issue_type, priority, story_points, rev,
+                  title_rev, description_rev, due_rev, issue_type_rev, priority_rev, story_points_rev
+           FROM cards WHERE id = ?`,
         )
         .get(cardId) as any;
-      const before = { title: card.title, description: card.description, dueAt: card.due_at };
+      const before = {
+        title: card.title,
+        description: card.description,
+        dueAt: card.due_at,
+        issueType: card.issue_type,
+        priority: card.priority,
+        storyPoints: card.story_points,
+      };
       const base = edit.baseRev ?? card.rev; // no baseRev given: treat as "I saw the latest"
       const newRev = card.rev + 1;
       const applied: string[] = [];
@@ -187,6 +219,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       tryField('title', edit.title, 'title', 'title_rev', card.title);
       tryField('description', edit.description, 'description', 'description_rev', card.description);
       tryField('dueAt', edit.dueAt, 'due_at', 'due_rev', card.due_at);
+      tryField('issueType', edit.issueType, 'issue_type', 'issue_type_rev', card.issue_type);
+      tryField('priority', edit.priority, 'priority', 'priority_rev', card.priority);
+      tryField('storyPoints', edit.storyPoints, 'story_points', 'story_points_rev', card.story_points);
 
       if (applied.length > 0) {
         db.prepare('UPDATE cards SET rev = ?, updated_at = ? WHERE id = ?').run(newRev, Date.now(), cardId);
@@ -209,6 +244,18 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       }
       if (result.applied.includes('dueAt')) {
         recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-due-date', 'Updated the due date', { cardId });
+      }
+      if (result.applied.includes('issueType')) {
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-issue-type',
+          `Changed issue type to "${edit.issueType}"`, { cardId });
+      }
+      if (result.applied.includes('priority')) {
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-priority',
+          `Changed priority to "${edit.priority}"`, { cardId });
+      }
+      if (result.applied.includes('storyPoints')) {
+        const summary = edit.storyPoints === null ? 'Cleared story points' : `Set story points to ${edit.storyPoints}`;
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-story-points', summary, { cardId });
       }
     }
     const { before: _before, ...response } = result;

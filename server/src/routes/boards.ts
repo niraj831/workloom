@@ -8,6 +8,7 @@ import { insertPosition } from '../ordering';
 import { requireRole, viaBoard, viaList } from '../permissions';
 import { actorOf, type Hub } from '../realtime';
 import { recordActivity } from './features';
+import type { IssueType, Priority } from '../shared/boardState';
 
 const nameSchema = z.object({ name: z.string().trim().min(1).max(100) });
 const afterSchema = z.object({ afterId: z.string().nullable().default(null) });
@@ -69,7 +70,8 @@ export function boardRoutes(db: DB, hub: Hub): Router {
 
     const cards = db
       .prepare(
-        `SELECT c.id, c.list_id, c.title, c.position, c.due_at, c.rev FROM cards c
+        `SELECT c.id, c.list_id, c.title, c.issue_type, c.priority, c.story_points,
+                c.position, c.due_at, c.rev FROM cards c
          JOIN lists l ON l.id = c.list_id
          WHERE c.board_id = ? AND c.archived_at IS NULL AND l.archived_at IS NULL
          ORDER BY c.position, c.id`,
@@ -78,6 +80,9 @@ export function boardRoutes(db: DB, hub: Hub): Router {
         id: string;
         list_id: string;
         title: string;
+        issue_type: IssueType;
+        priority: Priority;
+        story_points: number | null;
         position: string;
         due_at: number | null;
         rev: number;
@@ -141,6 +146,9 @@ export function boardRoutes(db: DB, hub: Hub): Router {
             listId: l.id,
             rev: c.rev,
             title: c.title,
+            issueType: c.issue_type,
+            priority: c.priority,
+            storyPoints: c.story_points,
             position: c.position,
             dueAt: c.due_at,
             assigneeIds: assignees.get(c.id) ?? [],

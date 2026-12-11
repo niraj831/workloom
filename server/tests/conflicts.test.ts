@@ -34,6 +34,60 @@ const finalTitles = (watchers: Awaited<ReturnType<typeof cardWithWatchers>>['wat
   });
 
 describe('two people editing the same card at the same moment', () => {
+  it('stores issue metadata and broadcasts it to every board watcher', async () => {
+    const { s, card, rev, watchers } = await cardWithWatchers();
+    const initial = await s.owner.agent.get(`/api/cards/${card}`);
+    expect(initial.body).toMatchObject({
+      issueType: 'task',
+      priority: 'medium',
+      storyPoints: null,
+    });
+
+    const update = await s.member.agent.patch(`/api/cards/${card}`).send({
+      baseRev: rev,
+      issueType: 'bug',
+      priority: 'high',
+      storyPoints: 5,
+    });
+    expect(update.body.applied).toEqual(['issueType', 'priority', 'storyPoints']);
+    expect(update.body.conflicts).toEqual([]);
+
+    const detail = (await s.viewer.agent.get(`/api/cards/${card}`)).body;
+    expect(detail).toMatchObject({ issueType: 'bug', priority: 'high', storyPoints: 5 });
+    await Promise.all(watchers.map((watcher) =>
+      watcher.waitFor((message) => message.t === 'event' && message.ev.entity === 'card' && message.ev.id === card),
+    ));
+    for (const watcher of watchers) {
+      const event = watcher.events('upsert').filter((item) => item.ev.id === card).pop();
+      expect(event?.ev.data).toMatchObject({ issueType: 'bug', priority: 'high', storyPoints: 5 });
+    }
+
+    const summary = (await s.owner.agent.get(`/api/boards/${s.boardId}`)).body;
+    expect(summary.lists.flatMap((list: any) => list.cards).find((item: any) => item.id === card))
+      .toMatchObject({ issueType: 'bug', priority: 'high', storyPoints: 5 });
+  });
+
+  it('merges concurrent metadata changes but rejects a stale edit to the same field', async () => {
+    const { s, card, rev } = await cardWithWatchers();
+    const [typeEdit, priorityEdit] = await Promise.all([
+      s.owner.agent.patch(`/api/cards/${card}`).send({ baseRev: rev, issueType: 'story' }),
+      s.member.agent.patch(`/api/cards/${card}`).send({ baseRev: rev, priority: 'highest' }),
+    ]);
+    expect(typeEdit.body.conflicts).toEqual([]);
+    expect(priorityEdit.body.conflicts).toEqual([]);
+
+    const stale = await s.admin.agent.patch(`/api/cards/${card}`)
+      .send({ baseRev: rev, issueType: 'bug' });
+    expect(stale.body.conflicts).toEqual([{ field: 'issueType', current: 'story' }]);
+    expect((await s.viewer.agent.get(`/api/cards/${card}`)).body)
+      .toMatchObject({ issueType: 'story', priority: 'highest' });
+
+    expect((await s.owner.agent.patch(`/api/cards/${card}`)
+      .send({ baseRev: stale.body.rev, issueType: 'unknown' })).status).toBe(400);
+    expect((await s.owner.agent.patch(`/api/cards/${card}`)
+      .send({ baseRev: stale.body.rev, storyPoints: 101 })).status).toBe(400);
+  });
+
   it('editing the SAME field: exactly one wins, the other is told and gets the current value back', async () => {
     const { s, card, rev, watchers } = await cardWithWatchers();
     const [a, b] = await Promise.all([

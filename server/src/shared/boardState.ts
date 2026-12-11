@@ -16,6 +16,9 @@ export interface CardItem {
   id: string;
   listId: string;
   title: string;
+  issueType: IssueType;
+  priority: Priority;
+  storyPoints: number | null;
   position: string;
   dueAt: number | null;
   rev: number;
@@ -24,6 +27,11 @@ export interface CardItem {
   checklist: { done: number; total: number };
   commentCount: number;
 }
+export const ISSUE_TYPES = ['task', 'story', 'bug', 'epic'] as const;
+export type IssueType = (typeof ISSUE_TYPES)[number];
+export const PRIORITIES = ['highest', 'high', 'medium', 'low', 'lowest'] as const;
+export type Priority = (typeof PRIORITIES)[number];
+
 export interface ListItem {
   id: string;
   name: string;

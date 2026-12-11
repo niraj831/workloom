@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type CardActivity, type CardDetail } from './api'
+import { api, issueTypes, priorities, type CardActivity, type CardDetail } from './api'
 
 type Props = {
   cardId: string
@@ -25,6 +25,9 @@ export function CardDetails({ cardId, boardId, members, labels, userId, canWrite
   const [activity, setActivity] = useState<CardActivity[]>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [issueType, setIssueType] = useState<CardDetail['issueType']>('task')
+  const [priority, setPriority] = useState<CardDetail['priority']>('medium')
+  const [storyPoints, setStoryPoints] = useState('')
   const [dueValue, setDueValue] = useState('')
   const [checklistText, setChecklistText] = useState('')
   const [comment, setComment] = useState('')
@@ -40,6 +43,9 @@ export function CardDetails({ cardId, boardId, members, labels, userId, canWrite
     setActivity(history)
     setTitle(card.title)
     setDescription(card.description)
+    setIssueType(card.issueType)
+    setPriority(card.priority)
+    setStoryPoints(card.storyPoints?.toString() ?? '')
     setDueValue(localDateValue(card.dueAt))
   }
 
@@ -54,6 +60,9 @@ export function CardDetails({ cardId, boardId, members, labels, userId, canWrite
       setActivity(history)
       setTitle(card.title)
       setDescription(card.description)
+      setIssueType(card.issueType)
+      setPriority(card.priority)
+      setStoryPoints(card.storyPoints?.toString() ?? '')
       setDueValue(localDateValue(card.dueAt))
     }).catch((reason: unknown) => {
       if (active) setError(reason instanceof Error ? reason.message : 'Could not load card details')
@@ -79,11 +88,23 @@ export function CardDetails({ cardId, boardId, members, labels, userId, canWrite
     event.preventDefault()
     if (!detail) return
     const dueAt = dueValue ? Date.parse(dueValue) : null
-    const patch: { baseRev: number; title?: string; description?: string; dueAt?: number | null } = {
+    const points = storyPoints.trim() === '' ? null : Number(storyPoints)
+    const patch: {
+      baseRev: number
+      title?: string
+      description?: string
+      issueType?: CardDetail['issueType']
+      priority?: CardDetail['priority']
+      storyPoints?: number | null
+      dueAt?: number | null
+    } = {
       baseRev: detail.rev,
     }
     if (title.trim() !== detail.title) patch.title = title.trim()
     if (description !== detail.description) patch.description = description
+    if (issueType !== detail.issueType) patch.issueType = issueType
+    if (priority !== detail.priority) patch.priority = priority
+    if (points !== detail.storyPoints) patch.storyPoints = points
     if (dueAt !== detail.dueAt) patch.dueAt = dueAt
     if (Object.keys(patch).length === 1) return
 
@@ -189,6 +210,27 @@ export function CardDetails({ cardId, boardId, members, labels, userId, canWrite
         {error && <div className="notice" role="alert">{error}</div>}
         <form className="card-edit-form" onSubmit={saveDetails}>
           <label>Title<input required maxLength={200} disabled={!canWrite || archived} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+          <label>Issue type
+            <select disabled={!canWrite || archived} value={issueType} onChange={(event) => setIssueType(event.target.value as CardDetail['issueType'])}>
+              {issueTypes.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
+            </select>
+          </label>
+          <label>Priority
+            <select disabled={!canWrite || archived} value={priority} onChange={(event) => setPriority(event.target.value as CardDetail['priority'])}>
+              {priorities.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
+            </select>
+          </label>
+          <label>Story points
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              disabled={!canWrite || archived}
+              value={storyPoints}
+              onChange={(event) => setStoryPoints(event.target.value)}
+            />
+          </label>
           <label>Description<textarea maxLength={20000} disabled={!canWrite || archived} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
           <label>Due date<input type="datetime-local" disabled={!canWrite || archived} value={dueValue} onChange={(event) => setDueValue(event.target.value)} /></label>
           {canWrite && !archived && <button type="submit" disabled={busy || !title.trim()}>Save card details</button>}

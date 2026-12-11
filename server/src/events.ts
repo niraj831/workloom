@@ -6,7 +6,7 @@ import type { CardItem, ListItem } from './shared/boardState';
 export function loadCard(db: DB, cardId: string): { boardId: string; archived: boolean; card: CardItem } | null {
   const row = db
     .prepare(
-      `SELECT id, list_id, board_id, title, position, due_at, rev, archived_at FROM cards WHERE id = ?`,
+      `SELECT id, list_id, board_id, title, issue_type, priority, story_points, position, due_at, rev, archived_at FROM cards WHERE id = ?`,
     )
     .get(cardId) as any;
   if (!row) return null;
@@ -22,6 +22,9 @@ export function loadCard(db: DB, cardId: string): { boardId: string; archived: b
       id: row.id,
       listId: row.list_id,
       title: row.title,
+      issueType: row.issue_type,
+      priority: row.priority,
+      storyPoints: row.story_points,
       position: row.position,
       dueAt: row.due_at,
       rev: row.rev,

@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS cards (
   board_id    TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
   title       TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  issue_type  TEXT NOT NULL DEFAULT 'task' CHECK (issue_type IN ('task','story','bug','epic')),
+  priority    TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('highest','high','medium','low','lowest')),
+  story_points INTEGER CHECK (story_points IS NULL OR (story_points >= 0 AND story_points <= 100)),
   position    TEXT NOT NULL,
   due_at      INTEGER,
   archived_at INTEGER,
@@ -77,7 +80,10 @@ CREATE TABLE IF NOT EXISTS cards (
   rev             INTEGER NOT NULL DEFAULT 1,
   title_rev       INTEGER NOT NULL DEFAULT 1,
   description_rev INTEGER NOT NULL DEFAULT 1,
-  due_rev         INTEGER NOT NULL DEFAULT 1
+  due_rev         INTEGER NOT NULL DEFAULT 1,
+  issue_type_rev  INTEGER NOT NULL DEFAULT 1,
+  priority_rev    INTEGER NOT NULL DEFAULT 1,
+  story_points_rev INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_cards_list ON cards (list_id, position);
 CREATE INDEX IF NOT EXISTS idx_cards_board ON cards (board_id);
@@ -163,9 +169,12 @@ export function openDb(file: string): DB {
   db.exec(SCHEMA);
   // Small migrations, so a database file made by an earlier stage keeps working.
   addColumnIfMissing(db, 'boards', 'seq', 'INTEGER NOT NULL DEFAULT 0');
-  for (const col of ['rev', 'title_rev', 'description_rev', 'due_rev']) {
+  for (const col of ['rev', 'title_rev', 'description_rev', 'due_rev', 'issue_type_rev', 'priority_rev', 'story_points_rev']) {
     addColumnIfMissing(db, 'cards', col, 'INTEGER NOT NULL DEFAULT 1');
   }
+  addColumnIfMissing(db, 'cards', 'issue_type', "TEXT NOT NULL DEFAULT 'task' CHECK (issue_type IN ('task','story','bug','epic'))");
+  addColumnIfMissing(db, 'cards', 'priority', "TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('highest','high','medium','low','lowest'))");
+  addColumnIfMissing(db, 'cards', 'story_points', 'INTEGER CHECK (story_points IS NULL OR (story_points >= 0 AND story_points <= 100))');
   addColumnIfMissing(db, 'board_activity', 'card_id', 'TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_activity_card ON board_activity (card_id, created_at)');
   return db;

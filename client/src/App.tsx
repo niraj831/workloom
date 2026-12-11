@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type ArchivedItems, type BoardSnapshot, type User, type Workspace } from './api'
+import { api, issueTypes, priorities, type ArchivedItems, type BoardSnapshot, type User, type Workspace } from './api'
 import { CardDetails } from './CardDetails'
 import { pendingCount, queueMutation, replayMutations } from './offline'
 import './App.css'
@@ -40,6 +40,8 @@ function App() {
   const [dueOnly, setDueOnly] = useState(false)
   const [assigneeFilter, setAssigneeFilter] = useState('')
   const [labelFilter, setLabelFilter] = useState('')
+  const [issueTypeFilter, setIssueTypeFilter] = useState('')
+  const [priorityFilter, setPriorityFilter] = useState('')
   const [dueFilter, setDueFilter] = useState('all')
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [activity, setActivity] = useState<ActivityItem[]>([])
@@ -705,6 +707,8 @@ function App() {
     if (dueOnly && card.dueAt === null) return false
     if (assigneeFilter && !card.assigneeIds.includes(assigneeFilter)) return false
     if (labelFilter && !card.labelIds.includes(labelFilter)) return false
+    if (issueTypeFilter && card.issueType !== issueTypeFilter) return false
+    if (priorityFilter && card.priority !== priorityFilter) return false
     if (dueFilter !== 'all') {
       if (dueFilter === 'none' && card.dueAt !== null) return false
       if (dueFilter !== 'none') {
@@ -916,6 +920,18 @@ function App() {
                 {board.labels.map((label) => <option key={label.id} value={label.id}>{label.name}</option>)}
               </select>
             </label>
+            <label>Type
+              <select aria-label="Filter by issue type" value={issueTypeFilter} onChange={(event) => setIssueTypeFilter(event.target.value)}>
+                <option value="">All</option>
+                {issueTypes.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
+              </select>
+            </label>
+            <label>Priority
+              <select aria-label="Filter by priority" value={priorityFilter} onChange={(event) => setPriorityFilter(event.target.value)}>
+                <option value="">All</option>
+                {priorities.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
+              </select>
+            </label>
             <label>Due
               <select aria-label="Filter by due date" value={dueFilter} onChange={(event) => setDueFilter(event.target.value)}>
                 <option value="all">Any</option><option value="overdue">Overdue</option>
@@ -990,6 +1006,9 @@ function App() {
                     >
                       <strong>{card.title}</strong>
                       <div className="card-meta">
+                        <span className="issue-type">{card.issueType}</span>
+                        <span className={`issue-priority ${card.priority}`}>{card.priority}</span>
+                        {card.storyPoints !== null && <span>{card.storyPoints} pts</span>}
                         {card.dueAt && <span>Due {new Date(card.dueAt).toLocaleDateString()}</span>}
                         {card.checklist.total > 0 && <span>{card.checklist.done}/{card.checklist.total}</span>}
                         {card.commentCount > 0 && <span>{card.commentCount} comments</span>}

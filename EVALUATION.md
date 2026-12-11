@@ -6,7 +6,8 @@
 |---|---|---|
 | Authentication | HTTP-only cookie sessions, bcrypt password hashes | `server/src/routes/auth.ts`, authentication tests |
 | Workspaces and permissions | Four roles, invite links, server-side role middleware | `server/src/routes/workspaces.ts`, permissions tests |
-| Board collaboration | Card descriptions, assignees, labels, due dates, checklists, comments; board/list/card archive and restore; list ordering and full assignee/label/date filters | `server/src/routes/boards.ts`, `server/src/routes/cards.ts`, `client/src/App.tsx`, `client/src/CardDetails.tsx` |
+| Board collaboration | Card descriptions, assignees, labels, due dates, checklists, comments; board/list/card archive and restore; list ordering and assignee/label/date filters | `server/src/routes/boards.ts`, `server/src/routes/cards.ts`, `client/src/App.tsx`, `client/src/CardDetails.tsx` |
+| Jira-lite issue metadata | Issue type, priority, story-point estimate, type/priority filters, and concurrent field conflict handling | Card APIs, issue detail form, live board snapshots, and metadata conflict tests |
 | Team and presence UI | Invite acceptance, role/removal controls, live viewer and editing indicators | Workspace sidebar and WebSocket presence messages |
 | Real-time sync | WebSocket subscriptions, presence, board sequence numbers | `server/src/realtime.ts`, realtime tests |
 | Offline behavior | IndexedDB mutation queue and replay | `client/src/offline.ts` |
