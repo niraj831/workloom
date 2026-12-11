@@ -67,6 +67,12 @@ NODE_ENV=production
 
 Set the health-check path to `/api/health`. Railway provides the `PORT` value automatically. The app uses SQLite, so the persistent volume is required to retain data across deployments and restarts.
 
+### Email invitations
+
+Inviting by email requires SMTP settings in Railway's service variables. Set `APP_BASE_URL` to the public Workloom URL (for example, `https://your-app.up.railway.app`), then configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, and `SMTP_FROM`. If your provider requires authentication, also set `SMTP_USER` and `SMTP_PASS`. Use a sender address verified with your provider, and store credentials as Railway secrets rather than in source control. Port 465 normally uses `SMTP_SECURE=true`; port 587 normally uses `false`.
+
+Without valid email settings, email invitations return a clear error and are not saved as usable invites. Invites created without an email continue to work as shareable links.
+
 ## Submission documents
 
 - [Technical decisions](DECISIONS.md)

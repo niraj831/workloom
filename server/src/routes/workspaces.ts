@@ -6,6 +6,7 @@ import type { DB } from '../db';
 import { getRole, requireRole } from '../permissions';
 import type { Hub } from '../realtime';
 import { isRole, rank, type Role } from '../roles';
+import { createInviteUrl, sendInviteEmail, type InviteEmailSender } from '../invite-email';
 
 
 const createWorkspaceSchema = z.object({ name: z.string().trim().min(1).max(80) });
@@ -16,7 +17,11 @@ const inviteSchema = z.object({
   expiresInHours: z.number().int().min(1).max(24 * 30).default(48),
 });
 
-export function workspaceRoutes(db: DB, hub: Hub): Router {
+export function workspaceRoutes(
+  db: DB,
+  hub: Hub,
+  inviteEmailSender: InviteEmailSender = sendInviteEmail,
+): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -134,7 +139,7 @@ export function workspaceRoutes(db: DB, hub: Hub): Router {
 
   // ---- Invites -------------------------------------------------------------
 
-  router.post('/workspaces/:workspaceId/invites', requireRole(db, 'admin'), (req, res) => {
+  router.post('/workspaces/:workspaceId/invites', requireRole(db, 'admin'), async (req, res) => {
     const body = inviteSchema.parse(req.body);
     // You can only invite people into a role below your own.
     if (rank(body.role) >= rank(req.role!)) {
@@ -143,20 +148,53 @@ export function workspaceRoutes(db: DB, hub: Hub): Router {
     }
     const token = crypto.randomBytes(24).toString('base64url');
     const expiresAt = Date.now() + body.expiresInHours * 60 * 60 * 1000;
+    const workspaceId = String(req.params.workspaceId);
+    const inviteId = crypto.randomUUID();
+    const workspace = db.prepare('SELECT name FROM workspaces WHERE id = ?').get(workspaceId) as
+      | { name: string }
+      | undefined;
+    if (!workspace) {
+      res.status(404).json({ error: 'Workspace not found' });
+      return;
+    }
+
+    const inviteUrl = body.email ? createInviteUrl(token) : undefined;
     db.prepare(
       `INSERT INTO invites (id, workspace_id, token_hash, email, role, created_by, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      crypto.randomUUID(),
-      req.params.workspaceId,
+      inviteId,
+      workspaceId,
       hashToken(token),
       body.email ?? null,
       body.role,
       req.user!.id,
       expiresAt,
     );
+    if (body.email && inviteUrl) {
+      try {
+        await inviteEmailSender({
+          to: body.email,
+          workspaceName: workspace.name,
+          invitedBy: req.user!.name,
+          role: body.role,
+          inviteUrl,
+          expiresAt,
+        });
+      } catch (error) {
+        db.prepare('DELETE FROM invites WHERE id = ?').run(inviteId);
+        throw error;
+      }
+    }
     // The raw token is shown only now. The database keeps just its hash.
-    res.status(201).json({ token, role: body.role, email: body.email ?? null, expiresAt });
+    res.status(201).json({
+      token,
+      role: body.role,
+      email: body.email ?? null,
+      sent: Boolean(body.email),
+      ...(inviteUrl ? { inviteUrl } : {}),
+      expiresAt,
+    });
   });
 
   type InviteRow = {

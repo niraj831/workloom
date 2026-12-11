@@ -464,16 +464,21 @@ function App() {
     event.preventDefault()
     if (!workspace) return
     try {
-      const invite = await api<{ token: string }>(`/workspaces/${workspace.id}/invites`, {
-        method: 'POST',
-        body: JSON.stringify({
-          role: inviteRole,
-          ...(inviteEmail.trim() ? { email: inviteEmail.trim() } : {}),
-        }),
-      })
-      setInviteLink(`${location.origin}/?invite=${encodeURIComponent(invite.token)}`)
+      const invite = await api<{ token: string; email: string | null; sent: boolean; inviteUrl?: string }>(
+        `/workspaces/${workspace.id}/invites`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            role: inviteRole,
+            ...(inviteEmail.trim() ? { email: inviteEmail.trim() } : {}),
+          }),
+        },
+      )
+      setInviteLink(invite.inviteUrl ?? `${location.origin}/?invite=${encodeURIComponent(invite.token)}`)
       setInviteEmail('')
-      setNotice('Invite link created. Share it with the invited person.')
+      setNotice(invite.sent && invite.email
+        ? `Invitation email sent to ${invite.email}. You can also copy the link.`
+        : 'Invite link created. Share it with the invited person.')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not create invite')
     }
@@ -840,12 +845,12 @@ function App() {
                       type="email"
                       value={inviteEmail}
                       onChange={(event) => setInviteEmail(event.target.value)}
-                      placeholder="Email (optional)"
+                      placeholder="Email to invite (optional)"
                     />
                     <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value)}>
                       {inviteRoles.map((role) => <option key={role} value={role}>{role}</option>)}
                     </select>
-                    <button type="submit">Create invite link</button>
+                    <button type="submit">{inviteEmail.trim() ? 'Send email invite' : 'Create invite link'}</button>
                     {inviteLink && (
                       <div className="invite-link">
                         <input aria-label="Invite link" readOnly value={inviteLink} onFocus={(event) => event.currentTarget.select()} />

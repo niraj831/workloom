@@ -4,16 +4,17 @@ import { expect } from 'vitest';
 import { WebSocket } from 'ws';
 import { createApp } from '../src/app';
 import { openDb } from '../src/db';
+import type { InviteEmailSender } from '../src/invite-email';
 import { Hub } from '../src/realtime';
 
 export type Agent = ReturnType<typeof request.agent>;
 export type Person = { agent: Agent; id: string; email: string; name: string; cookie: string };
 
 // A brand-new empty in-memory database and app, for one test.
-export function makeEnv() {
+export function makeEnv(inviteEmailSender?: InviteEmailSender) {
   const db = openDb(':memory:');
   const hub = new Hub(db);
-  return { db, hub, app: createApp(db, hub) };
+  return { db, hub, app: createApp(db, hub, inviteEmailSender) };
 }
 export type Env = ReturnType<typeof makeEnv>;
 

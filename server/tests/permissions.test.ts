@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeEnv, setupWorkspace, signup as signupIn, type Env } from './helpers';
 
 let env: Env;
@@ -8,9 +8,13 @@ let app: Env['app'];
 
 // Each test gets a brand-new empty in-memory database.
 beforeEach(() => {
-  env = makeEnv();
+  vi.stubEnv('APP_BASE_URL', 'https://workloom.example');
+  env = makeEnv(async () => {});
   db = env.db;
   app = env.app;
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 const signup = (name: string) => signupIn(env, name);

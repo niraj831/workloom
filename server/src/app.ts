@@ -12,9 +12,14 @@ import { cardRoutes } from './routes/cards';
 import { Hub } from './realtime';
 import { workspaceRoutes } from './routes/workspaces';
 import { featureRoutes } from './routes/features';
+import { sendInviteEmail, type InviteEmailSender } from './invite-email';
 
 // A function that BUILDS the app, so tests can give it a throwaway in-memory database.
-export function createApp(db: DB, hub: Hub = new Hub(db)) {
+export function createApp(
+  db: DB,
+  hub: Hub = new Hub(db),
+  inviteEmailSender: InviteEmailSender = sendInviteEmail,
+) {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
@@ -24,7 +29,7 @@ export function createApp(db: DB, hub: Hub = new Hub(db)) {
     res.json({ ok: true });
   });
   app.use('/api/auth', authRoutes(db, hub));
-  app.use('/api', workspaceRoutes(db, hub));
+  app.use('/api', workspaceRoutes(db, hub, inviteEmailSender));
   app.use('/api', boardRoutes(db, hub));
   app.use('/api', cardRoutes(db, hub));
   app.use('/api', featureRoutes(db, hub));
