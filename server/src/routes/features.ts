@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { requireAuth } from '../auth';
 import type { DB } from '../db';
 import { HttpError } from '../errors';
-import { viaBoard } from '../permissions';
+import { viaBoard, viaCard } from '../permissions';
 import { actorOf, type Hub } from '../realtime';
 
 export type UndoType = 'card-title' | 'card-move' | 'card-archive';
@@ -14,21 +14,21 @@ export function recordActivity(
   actorId: string,
   action: string,
   summary: string,
-  undoType?: UndoType,
-  undoPayload?: unknown,
+  options: { cardId?: string; undoType?: UndoType; undoPayload?: unknown } = {},
 ) {
   db.prepare(
     `INSERT INTO board_activity
-     (id, board_id, actor_id, action, summary, undo_type, undo_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, board_id, card_id, actor_id, action, summary, undo_type, undo_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     crypto.randomUUID(),
     boardId,
+    options.cardId ?? null,
     actorId,
     action,
     summary,
-    undoType ?? null,
-    undoPayload ? JSON.stringify(undoPayload) : null,
+    options.undoType ?? null,
+    options.undoPayload ? JSON.stringify(options.undoPayload) : null,
     Date.now(),
   );
 }
@@ -42,18 +42,42 @@ export function featureRoutes(db: DB, hub: Hub): Router {
       `SELECT a.id, a.action, a.summary, a.undo_type, a.created_at,
               u.id AS actorId, u.name AS actorName
        FROM board_activity a JOIN users u ON u.id = a.actor_id
-       WHERE a.board_id = ? ORDER BY a.created_at DESC, a.id DESC LIMIT 100`,
+       WHERE a.board_id = ? ORDER BY a.created_at DESC, a.rowid DESC LIMIT 100`,
     ).all(req.params.boardId);
+    res.json(rows);
+  });
+
+  router.get('/cards/:cardId/activity', viaCard(db, 'viewer'), (req, res) => {
+    const rows = db.prepare(
+      `SELECT a.id, a.action, a.summary, a.undo_type, a.created_at AS createdAt,
+              u.id AS actorId, u.name AS actorName
+       FROM board_activity a JOIN users u ON u.id = a.actor_id
+       WHERE a.card_id = ? ORDER BY a.created_at DESC, a.rowid DESC LIMIT 100`,
+    ).all(req.params.cardId);
     res.json(rows);
   });
 
   router.post('/boards/:boardId/activity/:activityId/undo', viaBoard(db, 'member'), (req, res) => {
     const activity = db.prepare(
-      `SELECT undo_type, undo_json FROM board_activity WHERE id = ? AND board_id = ?`,
+      `SELECT rowid, actor_id, card_id, undo_type, undo_json FROM board_activity
+       WHERE id = ? AND board_id = ?`,
     ).get(req.params.activityId, req.params.boardId) as
-      | { undo_type: UndoType; undo_json: string }
+      | { rowid: number; actor_id: string; card_id: string | null; undo_type: UndoType; undo_json: string }
       | undefined;
     if (!activity?.undo_type || !activity.undo_json) throw new HttpError(409, 'This activity cannot be undone');
+    if (activity.actor_id !== req.user!.id) throw new HttpError(403, 'You can only undo your own changes');
+
+    const newerOwnAction = db.prepare(
+      'SELECT 1 FROM board_activity WHERE board_id = ? AND actor_id = ? AND rowid > ? LIMIT 1',
+    ).get(req.params.boardId, req.user!.id, activity.rowid);
+    if (newerOwnAction) throw new HttpError(409, 'Undo your latest board change first');
+
+    if (activity.card_id) {
+      const newerCardChange = db.prepare(
+        'SELECT 1 FROM board_activity WHERE card_id = ? AND rowid > ? LIMIT 1',
+      ).get(activity.card_id, activity.rowid);
+      if (newerCardChange) throw new HttpError(409, 'This card changed after that action and can no longer be undone');
+    }
 
     const payload = JSON.parse(activity.undo_json);
     db.transaction(() => {
@@ -72,9 +96,9 @@ export function featureRoutes(db: DB, hub: Hub): Router {
       }
       db.prepare(
         `INSERT INTO board_activity
-         (id, board_id, actor_id, action, summary, undo_type, undo_json, created_at)
-         VALUES (?, ?, ?, 'undo', 'Undid a previous change', NULL, NULL, ?)`,
-      ).run(crypto.randomUUID(), req.params.boardId, req.user!.id, Date.now());
+         (id, board_id, card_id, actor_id, action, summary, undo_type, undo_json, created_at)
+         VALUES (?, ?, ?, ?, 'undo', 'Undid a previous change', NULL, NULL, ?)`,
+      ).run(crypto.randomUUID(), req.params.boardId, activity.card_id, req.user!.id, Date.now());
     })();
     res.json({ ok: true });
   });

@@ -31,6 +31,7 @@ export function boardRoutes(db: DB, hub: Hub): Router {
     db.prepare(
       'INSERT INTO boards (id, workspace_id, name, created_by, created_at) VALUES (?, ?, ?, ?, ?)',
     ).run(boardId, req.params.workspaceId, name, req.user!.id, Date.now());
+    recordActivity(db, boardId, req.user!.id, 'create-board', `Created board "${name}"`);
     hub.workspaceChanged(String(req.params.workspaceId));
     res.status(201).json({ id: boardId, name });
   });
@@ -167,18 +168,21 @@ export function boardRoutes(db: DB, hub: Hub): Router {
   router.patch('/boards/:boardId', viaBoard(db, 'member'), (req, res) => {
     const { name } = nameSchema.parse(req.body);
     db.prepare('UPDATE boards SET name = ? WHERE id = ?').run(name, req.params.boardId);
+    recordActivity(db, String(req.params.boardId), req.user!.id, 'rename-board', `Renamed board to "${name}"`);
     hub.boardChanged(String(req.params.boardId), actorOf(req));
     res.json({ id: req.params.boardId, name });
   });
 
   router.post('/boards/:boardId/archive', viaBoard(db, 'member'), (req, res) => {
     db.prepare('UPDATE boards SET archived_at = ? WHERE id = ?').run(Date.now(), req.params.boardId);
+    recordActivity(db, String(req.params.boardId), req.user!.id, 'archive-board', 'Archived the board');
     hub.boardChanged(String(req.params.boardId), actorOf(req));
     res.json({ ok: true });
   });
 
   router.post('/boards/:boardId/restore', viaBoard(db, 'member'), (req, res) => {
     db.prepare('UPDATE boards SET archived_at = NULL WHERE id = ?').run(req.params.boardId);
+    recordActivity(db, String(req.params.boardId), req.user!.id, 'restore-board', 'Restored the board');
     hub.boardChanged(String(req.params.boardId), actorOf(req));
     res.json({ ok: true });
   });
@@ -224,7 +228,9 @@ export function boardRoutes(db: DB, hub: Hub): Router {
 
   router.patch('/lists/:listId', viaList(db, 'member'), (req, res) => {
     const { name } = nameSchema.parse(req.body);
+    const boardId = boardOfList(String(req.params.listId));
     db.prepare('UPDATE lists SET name = ? WHERE id = ?').run(name, req.params.listId);
+    recordActivity(db, boardId, req.user!.id, 'rename-list', `Renamed a list to "${name}"`);
     hub.listChanged(String(req.params.listId), actorOf(req));
     res.json({ id: req.params.listId, name });
   });
@@ -241,23 +247,50 @@ export function boardRoutes(db: DB, hub: Hub): Router {
       return pos;
     })();
     hub.listChanged(listId, actorOf(req));
+    recordActivity(db, boardOfList(listId), req.user!.id, 'move-list', 'Reordered a list');
     res.json({ id: listId, position });
   });
 
   router.post('/lists/:listId/archive', viaList(db, 'member'), (req, res) => {
+    const listId = String(req.params.listId);
+    const boardId = boardOfList(listId);
+    const cards = db.prepare('SELECT id FROM cards WHERE list_id = ? AND archived_at IS NULL')
+      .all(listId) as { id: string }[];
     db.prepare('UPDATE lists SET archived_at = ? WHERE id = ?').run(Date.now(), req.params.listId);
-    hub.removed(boardOfList(String(req.params.listId)), 'list', String(req.params.listId), actorOf(req));
+    recordActivity(db, boardId, req.user!.id, 'archive-list', 'Archived a list');
+    for (const card of cards) {
+      recordActivity(db, boardId, req.user!.id, 'list-archive', 'Card hidden because its list was archived', {
+        cardId: card.id,
+      });
+    }
+    hub.removed(boardId, 'list', listId, actorOf(req));
     res.json({ ok: true });
   });
 
   router.post('/lists/:listId/restore', viaList(db, 'member'), (req, res) => {
+    const listId = String(req.params.listId);
+    const boardId = boardOfList(listId);
+    const cards = db.prepare('SELECT id FROM cards WHERE list_id = ? AND archived_at IS NULL')
+      .all(listId) as { id: string }[];
     db.prepare('UPDATE lists SET archived_at = NULL WHERE id = ?').run(req.params.listId);
-    hub.resync(boardOfList(String(req.params.listId)), actorOf(req)); // its cards come back too
+    recordActivity(db, boardId, req.user!.id, 'restore-list', 'Restored a list');
+    for (const card of cards) {
+      recordActivity(db, boardId, req.user!.id, 'list-restore', 'Card visible because its list was restored', {
+        cardId: card.id,
+      });
+    }
+    hub.resync(boardId, actorOf(req)); // its cards come back too
     res.json({ ok: true });
   });
 
   router.delete('/lists/:listId', viaList(db, 'member'), (req, res) => {
-    const boardId = boardOfList(String(req.params.listId));
+    const listId = String(req.params.listId);
+    const boardId = boardOfList(listId);
+    const cards = db.prepare('SELECT id FROM cards WHERE list_id = ?').all(listId) as { id: string }[];
+    recordActivity(db, boardId, req.user!.id, 'delete-list', 'Permanently deleted a list');
+    for (const card of cards) {
+      recordActivity(db, boardId, req.user!.id, 'delete-card', 'Card deleted with its list', { cardId: card.id });
+    }
     db.prepare('DELETE FROM lists WHERE id = ?').run(req.params.listId);
     hub.removed(boardId, 'list', String(req.params.listId), actorOf(req));
     res.json({ ok: true });

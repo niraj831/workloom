@@ -12,6 +12,33 @@ export type Card = {
   checklist: { done: number; total: number }
   commentCount: number
 }
+export type CardDetail = {
+  id: string
+  listId: string
+  boardId: string
+  title: string
+  description: string
+  dueAt: number | null
+  archived: boolean
+  rev: number
+  assignees: { id: string; name: string }[]
+  labels: { id: string; name: string; color: string }[]
+  checklist: { id: string; text: string; done: boolean }[]
+  comments: { id: string; userId: string; userName: string; body: string; createdAt: number }[]
+}
+export type CardActivity = {
+  id: string
+  action: string
+  summary: string
+  undo_type: string | null
+  createdAt: number
+  actorId: string
+  actorName: string
+}
+export type ArchivedItems = {
+  lists: { id: string; name: string }[]
+  cards: { id: string; title: string; listId: string }[]
+}
 export type BoardList = { id: string; name: string; position: string; cards: Card[] }
 export type BoardSnapshot = {
   seq: number

@@ -99,7 +99,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       return pos;
     })();
     hub.cardChanged(cardId, actorOf(req));
-    recordActivity(db, boardOfCard(cardId), req.user!.id, 'create-card', `Created "${body.title}"`);
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'create-card', `Created "${body.title}"`, { cardId });
     res.status(201).json({ id: cardId, title: body.title, position });
   });
 
@@ -108,7 +108,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const cardId = String(req.params.cardId);
     const card = db
       .prepare(
-        `SELECT id, list_id, board_id, title, description, due_at, archived_at, created_at, updated_at
+        `SELECT id, list_id, board_id, title, description, due_at, archived_at, created_at, updated_at, rev
          FROM cards WHERE id = ?`,
       )
       .get(cardId) as any;
@@ -145,6 +145,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       archived: card.archived_at !== null,
       createdAt: card.created_at,
       updatedAt: card.updated_at,
+      rev: card.rev,
       assignees,
       labels,
       checklist,
@@ -155,9 +156,6 @@ export function cardRoutes(db: DB, hub: Hub): Router {
   router.patch('/cards/:cardId', viaCard(db, 'member'), (req, res) => {
     const edit = editCardSchema.parse(req.body);
     const cardId = String(req.params.cardId);
-    const beforeTitle = edit.title === undefined ? null : (
-      db.prepare('SELECT title FROM cards WHERE id = ?').get(cardId) as { title: string }
-    ).title;
 
     // Conflict rule (the heart of "no silent lost updates"):
     // each field remembers the revision at which it last changed. An edit is applied
@@ -171,6 +169,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
           `SELECT title, description, due_at, rev, title_rev, description_rev, due_rev FROM cards WHERE id = ?`,
         )
         .get(cardId) as any;
+      const before = { title: card.title, description: card.description, dueAt: card.due_at };
       const base = edit.baseRev ?? card.rev; // no baseRev given: treat as "I saw the latest"
       const newRev = card.rev + 1;
       const applied: string[] = [];
@@ -192,17 +191,28 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       if (applied.length > 0) {
         db.prepare('UPDATE cards SET rev = ?, updated_at = ? WHERE id = ?').run(newRev, Date.now(), cardId);
       }
-      return { rev: applied.length > 0 ? newRev : card.rev, applied, conflicts };
+      return { rev: applied.length > 0 ? newRev : card.rev, applied, conflicts, before };
     })();
 
     if (result.applied.length > 0) {
       hub.cardChanged(cardId, actorOf(req), result.applied.includes('description'));
-      if (beforeTitle !== null && result.applied.includes('title')) {
+      if (result.applied.includes('title')) {
         recordActivity(db, boardOfCard(cardId), req.user!.id, 'rename-card',
-          `Renamed a card to "${edit.title}"`, 'card-title', { cardId, title: beforeTitle });
+          `Renamed a card to "${edit.title}"`, {
+            cardId,
+            undoType: 'card-title',
+            undoPayload: { cardId, title: result.before.title },
+          });
+      }
+      if (result.applied.includes('description')) {
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-description', 'Updated the description', { cardId });
+      }
+      if (result.applied.includes('dueAt')) {
+        recordActivity(db, boardOfCard(cardId), req.user!.id, 'edit-due-date', 'Updated the due date', { cardId });
       }
     }
-    res.json({ ok: true, ...result });
+    const { before: _before, ...response } = result;
+    res.json({ ok: true, ...response });
   });
 
   // Move a card: "into list X, right after card Y" (afterId null = top of the list).
@@ -231,7 +241,11 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     })();
     hub.cardChanged(cardId, actorOf(req));
     recordActivity(db, boardOfCard(cardId), req.user!.id, 'move-card', 'Moved a card',
-      'card-move', { cardId, listId: before.list_id, position: before.position });
+      {
+        cardId,
+        undoType: 'card-move',
+        undoPayload: { cardId, listId: before.list_id, position: before.position },
+      });
     res.json({ id: cardId, ...result });
   });
 
@@ -246,7 +260,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     );
     hub.cardChanged(cardId, actorOf(req)); // shows up as "removed" for watchers
     recordActivity(db, boardOfCard(cardId), req.user!.id, 'archive-card', 'Archived a card',
-      'card-archive', { cardId, archivedAt: before.archived_at });
+      { cardId, undoType: 'card-archive', undoPayload: { cardId, archivedAt: before.archived_at } });
     res.json({ ok: true });
   });
 
@@ -256,13 +270,19 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       req.params.cardId,
     );
     hub.cardChanged(String(req.params.cardId), actorOf(req));
+    recordActivity(db, boardOfCard(String(req.params.cardId)), req.user!.id, 'restore-card', 'Restored a card', {
+      cardId: String(req.params.cardId),
+    });
     res.json({ ok: true });
   });
 
   router.delete('/cards/:cardId', viaCard(db, 'member'), (req, res) => {
-    const boardId = boardOfCard(String(req.params.cardId));
-    db.prepare('DELETE FROM cards WHERE id = ?').run(req.params.cardId);
-    hub.removed(boardId, 'card', String(req.params.cardId), actorOf(req));
+    const cardId = String(req.params.cardId);
+    const boardId = boardOfCard(cardId);
+    const card = db.prepare('SELECT title FROM cards WHERE id = ?').get(cardId) as { title: string };
+    recordActivity(db, boardId, req.user!.id, 'delete-card', `Deleted "${card.title}"`, { cardId });
+    db.prepare('DELETE FROM cards WHERE id = ?').run(cardId);
+    hub.removed(boardId, 'card', cardId, actorOf(req));
     res.json({ ok: true });
   });
 
@@ -295,7 +315,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       ).run(notification.id, userId, card.board_id, notification.cardId, notification.message, notification.createdAt);
       hub.notifyUser(userId, notification);
     }
-    recordActivity(db, card.board_id, req.user!.id, 'assign', `Assigned someone to "${card.title}"`);
+    recordActivity(db, card.board_id, req.user!.id, 'assign', `Assigned someone to "${card.title}"`, {
+      cardId: String(req.params.cardId),
+    });
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ ok: true });
   });
@@ -307,6 +329,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     );
     touch(String(req.params.cardId));
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
+    recordActivity(db, boardOfCard(String(req.params.cardId)), req.user!.id, 'unassign', 'Removed an assignee', {
+      cardId: String(req.params.cardId),
+    });
     res.json({ ok: true });
   });
 
@@ -322,14 +347,24 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       body.color,
     );
     hub.labelChanged(labelId, actorOf(req));
+    recordActivity(db, String(req.params.boardId), req.user!.id, 'create-label', `Created label "${body.name}"`);
     res.status(201).json({ id: labelId, ...body });
   });
 
   router.delete('/labels/:labelId', viaLabel(db, 'member'), (req, res) => {
-    const label = db.prepare('SELECT board_id FROM labels WHERE id = ?').get(req.params.labelId) as {
+    const label = db.prepare('SELECT board_id, name FROM labels WHERE id = ?').get(req.params.labelId) as {
       board_id: string;
+      name: string;
     };
+    const cards = db.prepare('SELECT card_id FROM card_labels WHERE label_id = ?')
+      .all(req.params.labelId) as { card_id: string }[];
     db.prepare('DELETE FROM labels WHERE id = ?').run(req.params.labelId);
+    recordActivity(db, label.board_id, req.user!.id, 'delete-label', `Deleted label "${label.name}"`);
+    for (const card of cards) {
+      recordActivity(db, label.board_id, req.user!.id, 'remove-label', `Removed label "${label.name}"`, {
+        cardId: card.card_id,
+      });
+    }
     hub.removed(label.board_id, 'label', String(req.params.labelId), actorOf(req));
     res.json({ ok: true });
   });
@@ -343,6 +378,7 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     db.prepare('INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?, ?)').run(cardId, labelId);
     touch(cardId);
     hub.cardChanged(cardId, actorOf(req), true);
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'add-label', 'Added a label', { cardId });
     res.status(201).json({ ok: true });
   });
 
@@ -353,6 +389,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     );
     touch(String(req.params.cardId));
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
+    recordActivity(db, boardOfCard(String(req.params.cardId)), req.user!.id, 'remove-label', 'Removed a label', {
+      cardId: String(req.params.cardId),
+    });
     res.json({ ok: true });
   });
 
@@ -373,6 +412,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     );
     touch(cardId);
     hub.cardChanged(cardId, actorOf(req), true);
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'add-checklist-item', `Added "${text}" to checklist`, {
+      cardId,
+    });
     res.status(201).json({ id: itemId, text, done: false });
   });
 
@@ -382,7 +424,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     if (edit.text !== undefined) db.prepare('UPDATE checklist_items SET text = ? WHERE id = ?').run(edit.text, itemId);
     if (edit.done !== undefined)
       db.prepare('UPDATE checklist_items SET done = ? WHERE id = ?').run(edit.done ? 1 : 0, itemId);
-    hub.cardChanged(cardOfItem(itemId), actorOf(req), true);
+    const cardId = cardOfItem(itemId);
+    hub.cardChanged(cardId, actorOf(req), true);
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'update-checklist-item', 'Updated a checklist item', { cardId });
     res.json({ ok: true });
   });
 
@@ -390,6 +434,9 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const cardId = cardOfItem(String(req.params.itemId));
     db.prepare('DELETE FROM checklist_items WHERE id = ?').run(req.params.itemId);
     hub.cardChanged(cardId, actorOf(req), true);
+    recordActivity(db, boardOfCard(cardId), req.user!.id, 'remove-checklist-item', 'Removed a checklist item', {
+      cardId,
+    });
     res.json({ ok: true });
   });
 
@@ -424,7 +471,43 @@ export function cardRoutes(db: DB, hub: Hub): Router {
       ).run(notification.id, assignee.user_id, card.board_id, notification.cardId, notification.message, notification.createdAt);
       hub.notifyUser(assignee.user_id, notification);
     }
-    recordActivity(db, card.board_id, req.user!.id, 'comment', `Commented on "${card.title}"`);
+    const members = db.prepare(
+      `SELECT u.id, u.name FROM memberships m JOIN users u ON u.id = m.user_id
+       WHERE m.workspace_id = ? ORDER BY length(u.name) DESC`,
+    ).all(req.workspaceId) as { id: string; name: string }[];
+    const mentionedUsers = new Set<string>();
+    const lowerBody = body.toLocaleLowerCase();
+    for (const member of members) {
+      if (member.id === req.user!.id) continue;
+      const mention = `@${member.name}`.toLocaleLowerCase();
+      let start = lowerBody.indexOf(mention);
+      while (start !== -1) {
+        const next = lowerBody[start + mention.length];
+        const previous = lowerBody[start - 1];
+        if ((!previous || !/[a-z0-9_]/i.test(previous)) && (!next || !/[a-z0-9_]/i.test(next))) {
+          mentionedUsers.add(member.id);
+          break;
+        }
+        start = lowerBody.indexOf(mention, start + mention.length);
+      }
+    }
+    for (const userId of mentionedUsers) {
+      const notification = {
+        id: crypto.randomUUID(),
+        boardId: card.board_id,
+        cardId: String(req.params.cardId),
+        message: `${req.user!.name} mentioned you on "${card.title}"`,
+        createdAt: Date.now(),
+      };
+      db.prepare(
+        `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(notification.id, userId, card.board_id, notification.cardId, notification.message, notification.createdAt);
+      hub.notifyUser(userId, notification);
+    }
+    recordActivity(db, card.board_id, req.user!.id, 'comment', `Commented on "${card.title}"`, {
+      cardId: String(req.params.cardId),
+    });
     hub.cardChanged(String(req.params.cardId), actorOf(req), true);
     res.status(201).json({ id: commentId, body });
   });
@@ -440,8 +523,10 @@ export function cardRoutes(db: DB, hub: Hub): Router {
     const cardId = (db.prepare('SELECT card_id FROM comments WHERE id = ?').get(req.params.commentId) as {
       card_id: string;
     }).card_id;
+    const boardId = boardOfCard(cardId);
     db.prepare('DELETE FROM comments WHERE id = ?').run(req.params.commentId);
     hub.cardChanged(cardId, actorOf(req), true);
+    recordActivity(db, boardId, req.user!.id, 'delete-comment', 'Deleted a comment', { cardId });
     res.json({ ok: true });
   });
 

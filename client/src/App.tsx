@@ -1,18 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type BoardSnapshot, type User, type Workspace } from './api'
+import { api, type ArchivedItems, type BoardSnapshot, type User, type Workspace } from './api'
+import { CardDetails } from './CardDetails'
 import { pendingCount, queueMutation, replayMutations } from './offline'
 import './App.css'
 
 type WorkspaceMember = { id: string; name: string; email: string; role: string }
 type PresenceUser = { id: string; name: string; editingCardId: string | null }
 type NotificationItem = { id: string; message: string; isRead: number; boardId?: string; cardId?: string; createdAt?: number }
-type ActivityItem = { id: string; actorName: string; summary: string; undo_type: string | null }
+type ActivityItem = { id: string; actorId: string; actorName: string; summary: string; undo_type: string | null }
 type DialogState =
   | { kind: 'workspace' }
   | { kind: 'board' }
   | { kind: 'list' }
   | { kind: 'card'; listId: string }
-  | { kind: 'edit-card'; cardId: string; rev: number; initialTitle: string }
 const roleRank: Record<string, number> = { viewer: 0, member: 1, admin: 2, owner: 3 }
 
 function App() {
@@ -24,21 +24,28 @@ function App() {
   const [password, setPassword] = useState('')
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
-  const [boards, setBoards] = useState<{ id: string; name: string }[]>([])
+  const [boards, setBoards] = useState<{ id: string; name: string; archived?: boolean }[]>([])
+  const [showArchivedBoards, setShowArchivedBoards] = useState(false)
   const [board, setBoard] = useState<BoardSnapshot | null>(null)
+  const [archivedItems, setArchivedItems] = useState<ArchivedItems>({ lists: [], cards: [] })
   const [online, setOnline] = useState(navigator.onLine)
   const [pending, setPending] = useState(0)
   const [notice, setNotice] = useState('')
   const [socketConnected, setSocketConnected] = useState(false)
+  const [subscribedBoardId, setSubscribedBoardId] = useState<string | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [dialogValue, setDialogValue] = useState('')
   const [dialogBusy, setDialogBusy] = useState(false)
   const [search, setSearch] = useState('')
   const [dueOnly, setDueOnly] = useState(false)
+  const [assigneeFilter, setAssigneeFilter] = useState('')
+  const [labelFilter, setLabelFilter] = useState('')
+  const [dueFilter, setDueFilter] = useState('all')
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
   const [activity, setActivity] = useState<ActivityItem[]>([])
   const [members, setMembers] = useState<WorkspaceMember[]>([])
   const [teamOpen, setTeamOpen] = useState(false)
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState('member')
   const [inviteLink, setInviteLink] = useState('')
@@ -49,7 +56,8 @@ function App() {
   const activeWorkspaceRef = useRef<Workspace | null>(null)
   const selectedBoardId = board?.board.id ?? null
   const userId = user?.id
-  const editingCardId = dialog?.kind === 'edit-card' ? dialog.cardId : null
+  const canWrite = workspace !== null && workspace.role !== 'viewer'
+  const editingCardId = canWrite && subscribedBoardId === selectedBoardId ? selectedCardId : null
 
   const refreshPending = async () => setPending(await pendingCount())
 
@@ -81,11 +89,22 @@ function App() {
     }
   }
 
+  const refreshArchivedItems = async (boardId: string) => {
+    try {
+      const items = await api<ArchivedItems>(`/boards/${boardId}/archive`)
+      if (activeBoardIdRef.current === boardId) setArchivedItems(items)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not load archived items')
+    }
+  }
+
   const refreshWorkspaceData = async (workspaceId: string) => {
     try {
       const [updatedMembers, updatedBoards, updatedWorkspaces] = await Promise.all([
         api<WorkspaceMember[]>(`/workspaces/${workspaceId}/members`),
-        api<{ id: string; name: string }[]>(`/workspaces/${workspaceId}/boards`),
+        api<{ id: string; name: string; archived?: boolean }[]>(
+          `/workspaces/${workspaceId}/boards${showArchivedBoards ? '?archived=1' : ''}`,
+        ),
         api<Workspace[]>('/workspaces'),
       ])
       if (activeWorkspaceRef.current?.id !== workspaceId) return
@@ -122,10 +141,12 @@ function App() {
 
   useEffect(() => {
     if (!workspace) return
-    api<{ id: string; name: string }[]>(`/workspaces/${workspace.id}/boards`)
+    api<{ id: string; name: string; archived?: boolean }[]>(
+      `/workspaces/${workspace.id}/boards${showArchivedBoards ? '?archived=1' : ''}`,
+    )
       .then(setBoards)
       .catch((error) => setNotice(error.message))
-  }, [workspace])
+  }, [workspace, showArchivedBoards])
 
   useEffect(() => {
     if (!workspace) {
@@ -231,6 +252,9 @@ function App() {
         }
 
         const activeBoard = activeBoardRef.current
+        if (message.t === 'subscribed' && message.boardId === activeBoard?.board.id) {
+          setSubscribedBoardId(message.boardId)
+        }
         if ((message.t === 'subscribed' || message.t === 'presence') && message.boardId === activeBoard?.board.id) {
           setPresence(message.presence ?? message.users)
         }
@@ -298,6 +322,7 @@ function App() {
       socket.onclose = () => {
         if (socketRef.current === socket) socketRef.current = null
         setSocketConnected(false)
+        setSubscribedBoardId(null)
         setPresence([])
         if (!stopped) {
           const delay = Math.min(30_000, 1_000 * 2 ** reconnectAttempt)
@@ -353,9 +378,8 @@ function App() {
     setBoard(null)
     setActivity([])
     setPresence([])
+    setSelectedCardId(null)
   }
-
-  const canWrite = workspace !== null && workspace.role !== 'viewer'
 
   const openDialog = (next: DialogState, value = '') => {
     setDialog(next)
@@ -363,13 +387,6 @@ function App() {
   }
 
   const closeDialog = () => {
-    if (dialog?.kind === 'edit-card') {
-      const socket = socketRef.current
-      const activeBoard = activeBoardRef.current
-      if (socket?.readyState === WebSocket.OPEN && activeBoard) {
-        socket.send(JSON.stringify({ t: 'editing', boardId: activeBoard.board.id, cardId: null }))
-      }
-    }
     setDialog(null)
     setDialogValue('')
   }
@@ -382,10 +399,6 @@ function App() {
     const title = dialogValue.trim()
     if (dialog.kind !== 'workspace' && !canWrite) {
       setNotice('Your current role does not allow changes here.')
-      closeDialog()
-      return
-    }
-    if (dialog.kind === 'edit-card' && title === dialog.initialTitle) {
       closeDialog()
       return
     }
@@ -420,27 +433,6 @@ function App() {
           setNotice('Card queued for sync.')
         } else {
           await api(mutation.path, { method: mutation.method, body: JSON.stringify(mutation.body) })
-          if (activeBoardIdRef.current) await refreshBoardData(activeBoardIdRef.current)
-        }
-      } else {
-        const mutation = {
-          method: 'PATCH' as const,
-          path: `/cards/${dialog.cardId}`,
-          body: { baseRev: dialog.rev, title },
-          baseRev: dialog.rev,
-        }
-        if (!navigator.onLine) {
-          await queueMutation(mutation)
-          await refreshPending()
-          setNotice('Edit queued for sync.')
-        } else {
-          const result = await api<{ conflicts: { field: string; current: unknown }[] }>(mutation.path, {
-            method: mutation.method,
-            body: JSON.stringify(mutation.body),
-          })
-          if (result.conflicts.length) {
-            setNotice(`Conflict detected: ${result.conflicts.map((item) => `${item.field} is now ${String(item.current)}`).join('; ')}`)
-          }
           if (activeBoardIdRef.current) await refreshBoardData(activeBoardIdRef.current)
         }
       }
@@ -532,7 +524,11 @@ function App() {
       const opened = await api<BoardSnapshot>(`/boards/${boardId}`)
       setActivity([])
       setPresence([])
+      setSelectedCardId(null)
+      setArchivedItems({ lists: [], cards: [] })
       setBoard(opened)
+      activeBoardIdRef.current = boardId
+      await refreshArchivedItems(boardId)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not open board')
     }
@@ -553,13 +549,8 @@ function App() {
     openDialog({ kind: 'card', listId })
   }
 
-  const editCard = (cardId: string, rev: number, currentTitle: string) => {
-    if (!canWrite) return
-    const socket = socketRef.current
-    if (socket?.readyState === WebSocket.OPEN && board) {
-      socket.send(JSON.stringify({ t: 'editing', boardId: board.board.id, cardId }))
-    }
-    openDialog({ kind: 'edit-card', cardId, rev, initialTitle: currentTitle }, currentTitle)
+  const openCard = (cardId: string) => {
+    setSelectedCardId(cardId)
   }
 
   const moveCard = async (cardId: string, listId: string) => {
@@ -603,12 +594,140 @@ function App() {
     }
   }
 
+  const renameBoard = async () => {
+    if (!board || !canWrite) return
+    const name = window.prompt('Board name', board.board.name)
+    if (!name?.trim()) return
+    try {
+      await api(`/boards/${board.board.id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) })
+      await refreshBoardData(board.board.id)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not rename board')
+    }
+  }
+
+  const archiveBoard = async () => {
+    if (!board || !canWrite || !window.confirm(`Archive "${board.board.name}"?`)) return
+    const boardId = board.board.id
+    try {
+      await api(`/boards/${boardId}/archive`, { method: 'POST' })
+      setBoard(null)
+      setShowArchivedBoards(true)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not archive board')
+    }
+  }
+
+  const restoreBoard = async (boardId: string) => {
+    try {
+      await api(`/boards/${boardId}/restore`, { method: 'POST' })
+      setShowArchivedBoards(false)
+      await openBoard(boardId)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not restore board')
+    }
+  }
+
+  const deleteBoard = async () => {
+    if (!board || workspace?.role === 'member' || workspace?.role === 'viewer') return
+    if (!window.confirm(`Permanently delete board "${board.board.name}" and all its data?`)) return
+    try {
+      await api(`/boards/${board.board.id}`, { method: 'DELETE' })
+      setBoard(null)
+      setActivity([])
+      setSelectedCardId(null)
+      if (workspace) await refreshWorkspaceData(workspace.id)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not delete board')
+    }
+  }
+
+  const renameList = async (listId: string, currentName: string) => {
+    const name = window.prompt('List name', currentName)
+    if (!name?.trim()) return
+    try {
+      await api(`/lists/${listId}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) })
+      if (board) await refreshBoardData(board.board.id)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not rename list')
+    }
+  }
+
+  const archiveList = async (listId: string, listName: string) => {
+    if (!window.confirm(`Archive list "${listName}"? Its cards will be hidden until the list is restored.`)) return
+    try {
+      await api(`/lists/${listId}/archive`, { method: 'POST' })
+      if (board) {
+        await refreshBoardData(board.board.id)
+        await refreshArchivedItems(board.board.id)
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not archive list')
+    }
+  }
+
+  const restoreList = async (listId: string) => {
+    try {
+      await api(`/lists/${listId}/restore`, { method: 'POST' })
+      if (board) {
+        await refreshBoardData(board.board.id)
+        await refreshArchivedItems(board.board.id)
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not restore list')
+    }
+  }
+
+  const restoreCard = async (cardId: string) => {
+    try {
+      await api(`/cards/${cardId}/restore`, { method: 'POST' })
+      if (board) {
+        await refreshBoardData(board.board.id)
+        await refreshArchivedItems(board.board.id)
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not restore card')
+    }
+  }
+
+  const moveList = async (listId: string, afterId: string | null) => {
+    if (!canWrite || listId === afterId) return
+    try {
+      await api(`/lists/${listId}/move`, { method: 'PATCH', body: JSON.stringify({ afterId }) })
+      if (board) await refreshBoardData(board.board.id)
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not reorder list')
+    }
+  }
+
+  const cardMatchesFilters = (card: BoardSnapshot['lists'][number]['cards'][number]) => {
+    if (search && !card.title.toLowerCase().includes(search.toLowerCase())) return false
+    if (dueOnly && card.dueAt === null) return false
+    if (assigneeFilter && !card.assigneeIds.includes(assigneeFilter)) return false
+    if (labelFilter && !card.labelIds.includes(labelFilter)) return false
+    if (dueFilter !== 'all') {
+      if (dueFilter === 'none' && card.dueAt !== null) return false
+      if (dueFilter !== 'none') {
+        if (card.dueAt === null) return false
+        const now = new Date()
+        const dueDate = new Date(card.dueAt)
+        const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        const tomorrow = dayStart + 24 * 60 * 60 * 1000
+        const weekEnd = dayStart + 7 * 24 * 60 * 60 * 1000
+        if (dueFilter === 'overdue' && card.dueAt >= Date.now()) return false
+        if (dueFilter === 'today' && (card.dueAt < dayStart || card.dueAt >= tomorrow)) return false
+        if (dueFilter === 'week' && (card.dueAt < Date.now() || card.dueAt >= weekEnd)) return false
+        if (Number.isNaN(dueDate.getTime())) return false
+      }
+    }
+    return true
+  }
+
   const dialogTitle = dialog ? {
     workspace: 'Create a workspace',
     board: 'Create a board',
     list: 'Create a list',
     card: 'Add a card',
-    'edit-card': 'Edit card title',
   }[dialog.kind] : ''
 
   if (authLoading) return <main className="loading">Loading Workloom...</main>
@@ -642,7 +761,7 @@ function App() {
         <div className="side-heading"><span>Workspaces</span><button onClick={createWorkspace} title="Create workspace">+</button></div>
         <div className="workspace-list">
           {workspaces.map((item) => (
-            <button key={item.id} className={workspace?.id === item.id ? 'active' : ''} onClick={() => { setWorkspace(item); setBoard(null); setActivity([]); setPresence([]) }}>
+            <button key={item.id} className={workspace?.id === item.id ? 'active' : ''} onClick={() => { setWorkspace(item); setBoard(null); setActivity([]); setPresence([]); setSelectedCardId(null); setShowArchivedBoards(false) }}>
               {item.name}
             </button>
           ))}
@@ -650,12 +769,21 @@ function App() {
         {workspace && (
           <>
             <div className="side-heading">
-              <span>Boards</span>
+              <span>{showArchivedBoards ? 'Archived boards' : 'Boards'}</span>
+              <button
+                type="button"
+                className="archive-toggle"
+                title={showArchivedBoards ? 'Show active boards' : 'Show archived boards'}
+                onClick={() => setShowArchivedBoards((value) => !value)}
+              >{showArchivedBoards ? '↩' : '…'}</button>
               <button onClick={createBoard} disabled={!canWrite} title={canWrite ? 'Create board' : 'Viewers cannot create boards'}>+</button>
             </div>
             <div className="board-list">
               {boards.map((item) => (
-                <button key={item.id} className={board?.board.id === item.id ? 'active' : ''} onClick={() => void openBoard(item.id)}>{item.name}</button>
+                <div className="board-nav-entry" key={item.id}>
+                  <button className={board?.board.id === item.id ? 'active' : ''} onClick={() => void openBoard(item.id)}>{item.name}</button>
+                  {item.archived && canWrite && <button type="button" className="restore-nav" onClick={() => void restoreBoard(item.id)}>Restore</button>}
+                </div>
               ))}
             </div>
             <button className={`team-toggle${teamOpen ? ' active' : ''}`} onClick={() => setTeamOpen((open) => !open)}>
@@ -745,19 +873,30 @@ function App() {
             {pending > 0 && online && <button onClick={() => void replay()}>Sync now</button>}
           </div>
           {board && (
-            <div className="presence-list" title={presence.map((person) => person.name).join(', ')}>
-              <span>{presence.length} viewing</span>
-              <div className="presence-avatars">
-                {presence.slice(0, 5).map((person) => (
-                  <span className={person.editingCardId ? 'presence-avatar editing' : 'presence-avatar'} key={person.id} title={`${person.name}${person.editingCardId ? ' is editing' : ''}`}>
-                    {person.name.charAt(0).toUpperCase()}
-                  </span>
-                ))}
-                {presence.length > 5 && <span className="presence-more">+{presence.length - 5}</span>}
+            <div className="board-header-tools">
+              <div className="board-actions">
+                {canWrite && <button type="button" onClick={() => void renameBoard()}>Rename board</button>}
+                {canWrite && (board.board.archived
+                  ? <button type="button" onClick={() => void restoreBoard(board.board.id)}>Restore board</button>
+                  : <button type="button" onClick={() => void archiveBoard()}>Archive board</button>)}
+                {(workspace?.role === 'owner' || workspace?.role === 'admin') && (
+                  <button type="button" className="danger-button" onClick={() => void deleteBoard()}>Delete board</button>
+                )}
               </div>
-              {presence.some((person) => person.editingCardId) && (
-                <small>{presence.filter((person) => person.editingCardId).map((person) => person.name).join(', ')} editing</small>
-              )}
+              <div className="presence-list" title={presence.map((person) => person.name).join(', ')}>
+                <span>{presence.length} viewing</span>
+                <div className="presence-avatars">
+                  {presence.slice(0, 5).map((person) => (
+                    <span className={person.editingCardId ? 'presence-avatar editing' : 'presence-avatar'} key={person.id} title={`${person.name}${person.editingCardId ? ' is editing' : ''}`}>
+                      {person.name.charAt(0).toUpperCase()}
+                    </span>
+                  ))}
+                  {presence.length > 5 && <span className="presence-more">+{presence.length - 5}</span>}
+                </div>
+                {presence.some((person) => person.editingCardId) && (
+                  <small>{presence.filter((person) => person.editingCardId).map((person) => person.name).join(', ')} editing</small>
+                )}
+              </div>
             </div>
           )}
         </header>
@@ -765,6 +904,24 @@ function App() {
           <div className="board-tools">
             <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search cards" />
             <label><input type="checkbox" checked={dueOnly} onChange={(event) => setDueOnly(event.target.checked)} /> Due date only</label>
+            <label>Assignee
+              <select aria-label="Filter by assignee" value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)}>
+                <option value="">All</option>
+                {members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
+              </select>
+            </label>
+            <label>Label
+              <select aria-label="Filter by label" value={labelFilter} onChange={(event) => setLabelFilter(event.target.value)}>
+                <option value="">All</option>
+                {board.labels.map((label) => <option key={label.id} value={label.id}>{label.name}</option>)}
+              </select>
+            </label>
+            <label>Due
+              <select aria-label="Filter by due date" value={dueFilter} onChange={(event) => setDueFilter(event.target.value)}>
+                <option value="all">Any</option><option value="overdue">Overdue</option>
+                <option value="today">Today</option><option value="week">Next 7 days</option><option value="none">No date</option>
+              </select>
+            </label>
             <details className="notifications">
               <summary>Notifications ({notifications.filter((item) => !item.isRead).length})</summary>
               <div>
@@ -783,12 +940,36 @@ function App() {
         )}
         {board ? (
           <div className="board">
-            {board.lists.map((list) => (
-              <section className="list" key={list.id}>
-                <header><strong>{list.name}</strong><span>{list.cards.filter((card) =>
-                  (!search || card.title.toLowerCase().includes(search.toLowerCase())) &&
-                  (!dueOnly || card.dueAt !== null)
-                ).length}</span></header>
+            {board.lists.map((list, listIndex) => {
+              const previousAfterId = listIndex <= 1 ? null : board.lists[listIndex - 2].id
+              const nextListId = board.lists[listIndex + 1]?.id
+              return (
+              <section
+                className="list"
+                key={list.id}
+              >
+                <header>
+                  <strong>{list.name}</strong>
+                  <span>{list.cards.filter(cardMatchesFilters).length}</span>
+                  {canWrite && !board.board.archived && <>
+                    <button
+                      type="button"
+                      aria-label={`Move ${list.name} left`}
+                      title="Move list left"
+                      disabled={listIndex === 0}
+                      onClick={() => void moveList(list.id, previousAfterId)}
+                    >←</button>
+                    <button
+                      type="button"
+                      aria-label={`Move ${list.name} right`}
+                      title="Move list right"
+                      disabled={!nextListId}
+                      onClick={() => nextListId && void moveList(list.id, nextListId)}
+                    >→</button>
+                    <button type="button" aria-label={`Rename ${list.name}`} onClick={() => void renameList(list.id, list.name)}>Edit</button>
+                    <button type="button" aria-label={`Archive ${list.name}`} onClick={() => void archiveList(list.id, list.name)}>Archive</button>
+                  </>}
+                </header>
                 <div
                   className="card-list"
                   onDragOver={(event) => event.preventDefault()}
@@ -799,44 +980,61 @@ function App() {
                     if (cardId) void moveCard(cardId, list.id)
                   }}
                 >
-                  {list.cards.filter((card) =>
-                    (!search || card.title.toLowerCase().includes(search.toLowerCase())) &&
-                    (!dueOnly || card.dueAt !== null)
-                  ).map((card) => (
+                  {list.cards.filter(cardMatchesFilters).map((card) => (
                     <button
                       className="task-card"
-                      draggable={canWrite}
-                      disabled={!canWrite}
+                      draggable={canWrite && !board.board.archived}
                       key={card.id}
                       onDragStart={(event) => event.dataTransfer.setData('text/card-id', card.id)}
-                      onClick={() => void editCard(card.id, card.rev, card.title)}
+                      onClick={() => openCard(card.id)}
                     >
                       <strong>{card.title}</strong>
                       <div className="card-meta">
-                        {card.dueAt && <span>Due</span>}
+                        {card.dueAt && <span>Due {new Date(card.dueAt).toLocaleDateString()}</span>}
                         {card.checklist.total > 0 && <span>{card.checklist.done}/{card.checklist.total}</span>}
                         {card.commentCount > 0 && <span>{card.commentCount} comments</span>}
+                        {card.labelIds.map((labelId) => {
+                          const label = board.labels.find((item) => item.id === labelId)
+                          return label && <span key={label.id} style={{ borderLeft: `3px solid ${label.color}` }}>{label.name}</span>
+                        })}
                       </div>
                     </button>
                   ))}
                 </div>
                 <button
                   className="add-card"
-                  disabled={!canWrite}
+                  disabled={!canWrite || board.board.archived}
                   title={canWrite ? 'Add a card' : 'Viewers cannot add cards'}
                   onClick={() => void createCard(list.id)}
                 >+ Add card</button>
               </section>
-            ))}
-            <button className="add-list" disabled={!canWrite} onClick={createList}>
+              )
+            })}
+            <button className="add-list" disabled={!canWrite || board.board.archived} onClick={createList}>
               + Add another list
             </button>
+            <details className="archive-panel">
+              <summary>Archived items ({archivedItems.lists.length + archivedItems.cards.length})</summary>
+              {archivedItems.lists.map((item) => (
+                <div className="archive-row" key={item.id}>
+                  <span>List: {item.name}</span>
+                  {canWrite && <button type="button" onClick={() => void restoreList(item.id)}>Restore</button>}
+                </div>
+              ))}
+              {archivedItems.cards.map((item) => (
+                <div className="archive-row" key={item.id}>
+                  <button type="button" className="archive-card-link" onClick={() => openCard(item.id)}>Card: {item.title}</button>
+                  {canWrite && <button type="button" onClick={() => void restoreCard(item.id)}>Restore</button>}
+                </div>
+              ))}
+              {archivedItems.lists.length + archivedItems.cards.length === 0 && <small>No archived cards or lists.</small>}
+            </details>
             <aside className="activity-panel">
               <strong>Activity</strong>
               {activity.length === 0 ? <small>No activity yet</small> : activity.slice(0, 12).map((item) => (
                 <div key={item.id} className="activity-row">
                   <div><b>{item.actorName}</b> {item.summary}</div>
-                  {item.undo_type && <button onClick={() => void undoActivity(item.id)}>Undo</button>}
+                  {item.undo_type && item.actorId === user.id && canWrite && <button onClick={() => void undoActivity(item.id)}>Undo</button>}
                 </div>
               ))}
             </aside>
@@ -870,11 +1068,26 @@ function App() {
             <div className="dialog-actions">
               <button type="button" disabled={dialogBusy} onClick={closeDialog}>Cancel</button>
               <button type="submit" disabled={dialogBusy || !dialogValue.trim()}>
-                {dialogBusy ? 'Saving…' : dialog.kind === 'edit-card' ? 'Save changes' : 'Create'}
+                {dialogBusy ? 'Saving…' : 'Create'}
               </button>
             </div>
           </form>
         </div>
+      )}
+      {board && selectedCardId && (
+        <CardDetails
+          cardId={selectedCardId}
+          boardId={board.board.id}
+          members={members}
+          labels={board.labels}
+          userId={user.id}
+          canWrite={canWrite && !board.board.archived}
+          canAdmin={workspace?.role === 'owner' || workspace?.role === 'admin'}
+          onClose={() => setSelectedCardId(null)}
+          onChanged={async () => {
+            await Promise.all([refreshBoardData(board.board.id), refreshArchivedItems(board.board.id)])
+          }}
+        />
       )}
     </main>
   )

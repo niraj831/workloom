@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Request } from 'express';
@@ -112,6 +113,8 @@ export class Hub {
     );
     // "Editing" status that is no longer refreshed expires after EDITING_TTL_MS.
     this.timers.push(setInterval(() => this.expireEditing(), 5_000).unref());
+    this.timers.push(setInterval(() => this.checkDueNotifications(), 60_000).unref());
+    this.checkDueNotifications();
   }
 
   close(): void {
@@ -141,6 +144,51 @@ export class Hub {
     for (const conn of this.userConns.get(userId) ?? []) {
       this.sendTo(conn, { t: 'notification', notification: { ...notification, isRead: 0 } });
     }
+  }
+
+  checkDueNotifications(now = Date.now()): number {
+    const dueCards = this.db.prepare(
+      `SELECT a.user_id, c.id AS card_id, c.board_id, c.title, c.due_at
+       FROM card_assignees a JOIN cards c ON c.id = a.card_id
+       JOIN lists l ON l.id = c.list_id JOIN boards b ON b.id = c.board_id
+       WHERE c.due_at > ? AND c.due_at <= ? AND c.archived_at IS NULL
+         AND l.archived_at IS NULL AND b.archived_at IS NULL
+       ORDER BY c.due_at`,
+    ).all(now, now + 24 * 60 * 60 * 1000) as {
+      user_id: string;
+      card_id: string;
+      board_id: string;
+      title: string;
+      due_at: number;
+    }[];
+    const pending: {
+      userId: string;
+      notification: { id: string; boardId: string; cardId: string; message: string; createdAt: number };
+    }[] = [];
+
+    this.db.transaction(() => {
+      for (const card of dueCards) {
+        const inserted = this.db.prepare(
+          'INSERT OR IGNORE INTO due_notifications_sent (user_id, card_id, due_at) VALUES (?, ?, ?)',
+        ).run(card.user_id, card.card_id, card.due_at);
+        if (inserted.changes === 0) continue;
+        const notification = {
+          id: crypto.randomUUID(),
+          boardId: card.board_id,
+          cardId: card.card_id,
+          message: `"${card.title}" is due within 24 hours`,
+          createdAt: now,
+        };
+        this.db.prepare(
+          `INSERT INTO notifications (id, user_id, board_id, card_id, message, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(notification.id, card.user_id, card.board_id, card.card_id, notification.message, now);
+        pending.push({ userId: card.user_id, notification });
+      }
+    })();
+
+    for (const item of pending) this.notifyUser(item.userId, item.notification);
+    return pending.length;
   }
 
   notificationRead(userId: string, notificationId: string): void {

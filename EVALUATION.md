@@ -6,12 +6,12 @@
 |---|---|---|
 | Authentication | HTTP-only cookie sessions, bcrypt password hashes | `server/src/routes/auth.ts`, authentication tests |
 | Workspaces and permissions | Four roles, invite links, server-side role middleware | `server/src/routes/workspaces.ts`, permissions tests |
-| Board collaboration | Lists, cards, ordering, labels, assignees, comments | `server/src/routes/boards.ts`, `server/src/routes/cards.ts` |
+| Board collaboration | Card descriptions, assignees, labels, due dates, checklists, comments; board/list/card archive and restore; list ordering and full assignee/label/date filters | `server/src/routes/boards.ts`, `server/src/routes/cards.ts`, `client/src/App.tsx`, `client/src/CardDetails.tsx` |
 | Team and presence UI | Invite acceptance, role/removal controls, live viewer and editing indicators | Workspace sidebar and WebSocket presence messages |
 | Real-time sync | WebSocket subscriptions, presence, board sequence numbers | `server/src/realtime.ts`, realtime tests |
 | Offline behavior | IndexedDB mutation queue and replay | `client/src/offline.ts` |
 | Conflict handling | Independent field revisions and conflict responses | card edit route and conflict tests |
-| Activity and notifications | Board activity, undo, assignments and comments | `server/src/routes/features.ts` |
+| Activity and notifications | Board and card history; undo restricted to the actor's latest unchanged card action; assignment, @mention, and due-within-24-hours notifications | `server/src/routes/features.ts`, `server/src/routes/cards.ts`, `server/src/realtime.ts` |
 
 ## Verification
 

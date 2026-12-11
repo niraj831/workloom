@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE TABLE IF NOT EXISTS board_activity (
   id         TEXT PRIMARY KEY,
   board_id   TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  card_id    TEXT,
   actor_id   TEXT NOT NULL REFERENCES users(id),
   action     TEXT NOT NULL,
   summary    TEXT NOT NULL,
@@ -138,6 +139,13 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications (user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS due_notifications_sent (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  due_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, card_id, due_at)
+);
 `;
 
 // Adds a column to a table that already exists in an older database file.
@@ -158,5 +166,7 @@ export function openDb(file: string): DB {
   for (const col of ['rev', 'title_rev', 'description_rev', 'due_rev']) {
     addColumnIfMissing(db, 'cards', col, 'INTEGER NOT NULL DEFAULT 1');
   }
+  addColumnIfMissing(db, 'board_activity', 'card_id', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_activity_card ON board_activity (card_id, created_at)');
   return db;
 }
